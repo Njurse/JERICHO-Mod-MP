@@ -987,7 +987,18 @@ typedef struct MP_HIT
 {
 	uint8_t  targetId;	/* the player whose car should receive the impulse */
 	uint8_t  flags;		/* MP_HIT_F_* */
-	uint8_t  reserved[2];
+	uint8_t  fromPlayer;	/* the BUMPER's player id + 1; 0 = not said (an older
+				 * peer: the receiver falls back to the connection).
+				 * A relayed hit arrives on the HOST's connection, so
+				 * without this every client-to-client contact on a
+				 * dedicated server, or between two clients of a listen
+				 * server, was credited to the host: the duplicate check
+				 * and the distance check looked at the wrong car. The
+				 * host (and the dedicated server) overwrite it from the
+				 * sender's connection, so it cannot be forged. Was
+				 * reserved[0], always 0, so the size and older peers
+				 * are unaffected. */
+	uint8_t  reserved;
 	int32_t  impulse[3];	/* velocity delta to ADD to the target's car */
 
 	/* WHERE AND WHEN the contact happened, in the TARGET's own timeline.

@@ -540,6 +540,15 @@ does not own.
 - On the other: `[mp] hit: player %d bumped us (push %ld,%ld,%ld)`
 - Duplicate suppression: `... our engine has it, kept` — compared by contact frame,
   so it works through latency.
+- The bumper is named on the wire (`MP_HIT.fromPlayer`, id + 1), stamped by the host or
+  the dedicated server from the sender's connection. A relayed hit arrives on the host's
+  connection, so without it a client-to-client bump (any bump on a dedicated server, or
+  between two clients of a listen server) was credited to the host: the duplicate check
+  missed (double hit) and `cars separated` measured the host's car.
+- The dedicated server relays each owner's carstate frame verbatim, like the game host.
+  It used to rebroadcast a union restamped with its own clock, so `targetFrame` never named
+  a frame the target had and every contact was `ghost hit rejected (stale)`: no player
+  collisions on a dedicated server (`dediserver/test_carstate_relay.py`).
 - The counters: `[mp] hit summary: sent=.. rx=.. applied=.. kept=.. separated=.. rejected=..`.
 - Rigs: `mp_localpair.py --lag-ms 150` (TCP relay, one-way), then
   `--lag-ms 700 --until "ghost hit rejected"` for the stale path. Enable Alleycat

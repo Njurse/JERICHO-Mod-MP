@@ -459,6 +459,7 @@ static int MpContactPush(MP_PLAYER* me, MP_PLAYER* pl, int localHalf, const char
 	memset(&h, 0, sizeof(h));
 	h.targetId = (uint8_t)pl->id;
 	h.flags = (uint8_t)(localHalf ? MP_HIT_F_PROBE : 0);	/* the probe: a push, not a tag */
+	h.fromPlayer = (uint8_t)(me->id + 1);	/* who bumped: survives the host's relay */
 	h.impulse[0] = (int)ix;
 	h.impulse[1] = (int)iy;
 	h.impulse[2] = (int)iz;
@@ -689,7 +690,25 @@ void MpHandleHit(int connIndex, const unsigned char* p, int len)
 			h.impulse[i] = -MP_HIT_IMPULSE_MAX;
 	}
 
-	from = MpConnPlayerId(connIndex);
+	/* WHO BUMPED. The host knows the sender from the connection and stamps it,
+	 * so a client cannot claim another player's contact. A client only has the
+	 * one connection, to the host (or the dedicated server), so for a RELAYED hit
+	 * the connection names the relay, not the bumper -- read the stamp instead.
+	 * Before this, every client-to-client hit on a dedicated server or a 3+ seat
+	 * listen server was credited to the host: the "our engine has it" check
+	 * compared the wrong player's contact frame (so the push landed on top of the
+	 * engine's own response, a double hit), and the "cars separated" check
+	 * measured the distance to the HOST's car (so real hits were rejected
+	 * whenever the host was elsewhere). */
+	if (MpIsHost())
+	{
+		from = MpConnPlayerId(connIndex);
+		h.fromPlayer = (uint8_t)((from >= 0 && from < MP_MAX_PLAYERS) ? from + 1 : 0);
+	}
+	else if (h.fromPlayer != 0 && (int)h.fromPlayer - 1 < MP_MAX_PLAYERS)
+		from = (int)h.fromPlayer - 1;
+	else
+		from = MpConnPlayerId(connIndex);	/* an older peer: best we have */
 
 	/* A TRAFFIC contact: targetId is a car_data slot, not a player id. Only the
 	 * OWNER of the slot applies it (its own CIV_AI/PURSUER_AI car) -- on anyone else
@@ -736,7 +755,7 @@ void MpHandleHit(int connIndex, const unsigned char* p, int len)
 			int ci = (owner >= 0) ? MpConnFindByPlayer(owner) : -1;
 
 			if (ci >= 0 && ci != connIndex)
-				MpSendConn(ci, MP_TAG_HIT, 0, p, len);
+				MpSendConn(ci, MP_TAG_HIT, 0, &h, sizeof(h));	/* stamped, clamped */
 		}
 
 		return;
@@ -878,7 +897,7 @@ void MpHandleHit(int connIndex, const unsigned char* p, int len)
 		int ci = MpConnFindByPlayer(h.targetId);
 
 		if (ci >= 0 && ci != connIndex)
-			MpSendConn(ci, MP_TAG_HIT, 0, p, len);
+			MpSendConn(ci, MP_TAG_HIT, 0, &h, sizeof(h));	/* stamped, clamped */
 	}
 }
 
@@ -1067,6 +1086,7 @@ static void MpTrafficContactPush(MP_PLAYER* me, int slot)
 	memset(&h, 0, sizeof(h));
 	h.flags = MP_HIT_F_TRAFFIC;
 	h.targetId = (uint8_t)slot;
+	h.fromPlayer = (uint8_t)(me->id + 1);
 	h.impulse[0] = (int)(px * push);
 	h.impulse[1] = (int)(py * push);
 	h.impulse[2] = (int)(pz * push);
