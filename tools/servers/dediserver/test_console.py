@@ -358,8 +358,15 @@ def main():
     closed = False
     how = ""
     try:
-        closed = (b.recv(16) == b"")     # EOF is b"", not ""
-        how = "eof" if closed else "still receiving"
+        leftover = 0
+        while True:
+            data = b.recv(64)
+            if data == b"":     # EOF is b"", not ""
+                closed = True
+                how = "eof" if leftover == 0 else "eof after %d leftover byte(s)" % leftover
+                break
+            leftover += len(data)
+            how = "still receiving"
     except socket.timeout:
         how = "timeout (still open)"
     except (ConnectionResetError, ConnectionAbortedError, OSError) as e:
@@ -372,8 +379,11 @@ def main():
     a.close()
     b.close()
 
-    # -- KICK with a reason: the text tail, truncated safely, and the old head intact
-    check("kick with no reason sends the bare 4-byte head", len(payload) == m.KICK.size, str(len(payload)))
+    # -- a kick always carries a text tail (old clients ignore it)
+    text0 = payload[m.KICK.size:].split(b"\0")[0].decode()
+    check("kick with no reason still has the text tail",
+          len(payload) == m.KICK.size + m.KICK_TEXT_LEN and text0 == "Kicked by moderator",
+          repr(payload))
     a, b = socket.socketpair()
     server.clients[a] = {"id": 4, "name": "Rude", "addr": "127.0.0.1:5001"}
     reply = server.cmd_kick("4 spamming the chat")
@@ -381,7 +391,7 @@ def main():
     tag, payload = m.recv_frame(b)
     text = payload[m.KICK.size:].split(b"\0")[0].decode()
     check("the kick carries the reason", len(payload) == m.KICK.size + m.KICK_TEXT_LEN
-          and text == "Kicked by admin: spamming the chat", repr(payload))
+          and text == "Kicked by moderator: spamming the chat", repr(payload))
     a.close()
     b.close()
     check("a plain kick has no rejoin flag", payload[1] == 0, repr(payload[:4]))
@@ -395,6 +405,31 @@ def main():
     long = server.kick_text("admin", "\u00e9" * 80)
     check("a long reason is cut to 63 bytes without splitting UTF-8",
           len(long.encode()) <= m.KICK_TEXT_LEN - 1 and long.startswith("Kicked by admin: "), repr(long))
+    check("kick_text with no reason is still a complete sentence",
+          server.kick_text("moderator", None) == "Kicked by moderator")
+
+    # -- auto-idle and shutdown also send a KICK tail, then half-close
+    a, b = socket.socketpair()
+    server.clients[a] = {"id": 7, "name": "Sleeper", "addr": "127.0.0.1:5003"}
+    reply = server.drop_idle(7)
+    check("idle drop reports the player", "kicked player 7 'Sleeper'" in reply and "Kicked for idling" in reply, reply)
+    tag, payload = m.recv_frame(b)
+    text = payload[m.KICK.size:].split(b"\0")[0].decode()
+    check("idle drop tells the player why", tag == m.TAG["kick"]
+          and text == "Kicked for idling", repr(payload))
+    a.close()
+    b.close()
+
+    a, b = socket.socketpair()
+    server.clients[a] = {"id": 8, "name": "Leftover", "addr": "127.0.0.1:5004"}
+    results = server.kick_all("Server shutting down")
+    check("kick_all reports the player", any("kicked player 8 'Leftover'" in r for r in results), repr(results))
+    tag, payload = m.recv_frame(b)
+    text = payload[m.KICK.size:].split(b"\0")[0].decode()
+    check("shutdown tells the player why", tag == m.TAG["kick"]
+          and text == "Server shutting down", repr(payload))
+    a.close()
+    b.close()
 
     # -- config values that would otherwise fail QUIETLY
     check("a scheme is stripped from advertise_host",
