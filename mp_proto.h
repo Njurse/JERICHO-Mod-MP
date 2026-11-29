@@ -698,6 +698,12 @@ typedef struct MP_CARSTATE_ENTRY
 	uint16_t maxDamage;	/* v24: the owner's wreck point, MaxPlayerDamage[0] */
 } MP_CARSTATE_ENTRY;
 
+/* Optional tail: after the count 61-byte rows a sender may append count
+ * little-endian int16 values, each that row's cp->wheel_angle (what cars.c
+ * uses to yaw the front wheels). Old clients read only the 61-byte rows and
+ * ignore the leftover bytes, so this is not a protocol bump. */
+#define MP_CARSTATE_WHEEL_SIZE	2
+
 /* ------------------------------------------------------------------ */
 /* Replicated TRAFFIC (civilians and police).
  *

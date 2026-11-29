@@ -1577,7 +1577,14 @@ class Dedicated:
                     # "stale" -- no car-to-car collisions on a dedicated server -- and
                     # rows re-sent under a newer stamp played old poses as new ones.
                     if rows and not forged:
-                        self.broadcast(bytes(payload[:m.CARSTATE.size + rows * m.CARSTATE_ENTRY.size]),
+                        end = m.CARSTATE.size + rows * m.CARSTATE_ENTRY.size
+                        # Optional wheel_angle tail (count int16s after the 61-byte
+                        # rows). Old clients ignore leftover bytes; dropping the
+                        # tail here would leave remote cars with straight front
+                        # wheels on a dedi.
+                        if len(payload) >= end + rows * m.CARSTATE_WHEEL_SIZE:
+                            end += rows * m.CARSTATE_WHEEL_SIZE
+                        self.broadcast(bytes(payload[:end]),
                                        m.TAG["carstate"], skip=conn)
                     if self.mark.active:
                         self.mark_carstate(pid)

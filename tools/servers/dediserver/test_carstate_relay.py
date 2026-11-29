@@ -5,11 +5,14 @@
     MP_HIT.targetFrame are both keyed on that frame, so a server clock in its
     place made every car-to-car contact "stale" on the target (no collisions);
   * the sender does not get its own frame back;
-  * a frame with a row naming another player is not relayed (as the game host).
+  * a frame with a row naming another player is not relayed (as the game host);
+  * an optional wheel_angle tail after the 61-byte rows is kept on the wire
+    (slicing it off would leave remote cars with straight front wheels).
 
 The server's serve() runs on one end of a socketpair; no ports, no game.
 """
 import os
+import struct
 import sys
 import tempfile
 
@@ -80,6 +83,17 @@ def main():
               None if got is None else m.CARSTATE.unpack_from(got, 0))
         check("the server still keeps the latest row for the roster",
               server.cars.get(b_id) == row(b_id, 5100))
+
+        # optional wheel_angle tail must ride through verbatim (not sliced off
+        # after the 61-byte rows -- that left remotes with straight wheels)
+        wheeled = m.CARSTATE.pack(780, 1, 0, 0, 0) + row(b_id, 5200) + struct.pack("<h", 320)
+        m.send_frame(bob, m.TAG["carstate"], wheeled)
+        got = next_carstate(alice)
+        check("a peer gets the owner's wheel_angle tail verbatim",
+              got == wheeled,
+              None if got is None else (len(got), m.CARSTATE.unpack_from(got, 0)))
+        check("the stored row is still the 61-byte entry, not the tail",
+              server.cars.get(b_id) == row(b_id, 5200))
     finally:
         server.stop.set()
 

@@ -23,6 +23,8 @@ typedef struct MP_CAR_SNAP
 	short orient[4];
 	int vel[3];
 	int angVel[3];
+	int wheelAngle;		/* owner's cp->wheel_angle; used to draw the front wheels */
+	int hasWheel;		/* 0 = the sender omitted the optional tail (an old peer) */
 } MP_CAR_SNAP;
 
 typedef struct MP_CAR_PLAY
@@ -167,7 +169,7 @@ static int MpPeerMirrorNear(int x, int z);
 static int MpFrameAge(unsigned newer, unsigned older);
 void MpPlayClear(int id);
 static int MpSelfPoseAt(unsigned frame, int* x, int* y, int* z);
-static void MpPlayPush(int id, unsigned frame, const MP_CARSTATE_ENTRY* e);
+static void MpPlayPush(int id, unsigned frame, const MP_CARSTATE_ENTRY* e, int wheelAngle, int hasWheel);
 static void MpSnapUse(const MP_CAR_SNAP* s, int* x, int* y, int* z, int* heading, short orient[4], int vel[3], int angVel[3]);
 static int MpLerpAngle(int a, int b, int num, int den);
 static void MpPlayWriteBody(CAR_DATA* cp, int x, int y, int z, int heading, const short orient[4], const int vel[3], const int angVel[3]);
@@ -1419,7 +1421,7 @@ static int MpSelfPoseAt(unsigned frame, int* x, int* y, int* z)
 
 /* Store one sample. Older/duplicate frames are dropped: TCP is ordered, but a
  * relayed snapshot can still arrive after a newer one from another path. */
-static void MpPlayPush(int id, unsigned frame, const MP_CARSTATE_ENTRY* e)
+static void MpPlayPush(int id, unsigned frame, const MP_CARSTATE_ENTRY* e, int wheelAngle, int hasWheel)
 {
 	MP_CAR_PLAY* p;
 	MP_CAR_SNAP* s;
@@ -1467,6 +1469,9 @@ static void MpPlayPush(int id, unsigned frame, const MP_CARSTATE_ENTRY* e)
 		s->vel[i] = e->vel[i];
 	for (i = 0; i < 3; i++)
 		s->angVel[i] = e->angVel[i];
+
+	s->wheelAngle = wheelAngle;
+	s->hasWheel = hasWheel;
 
 	if (p->count < MP_INTERP_RING)
 		p->count++;
@@ -1558,6 +1563,57 @@ static void MpPlayWriteBody(CAR_DATA* cp, int x, int y, int z, int heading,
 	MpSetSpeedFromVelocity(cp);
 }
 
+/* Front wheels are drawn from cp->wheel_angle (cars.c). Remote cars do not
+ * run ProcessCarPad (MpOnNetInput zeroes their pad so it cannot fight the
+ * snapshot), so an old sender with no wheel tail still gets a digital
+ * approximation from the last replicated pad. */
+static void MpSteerRemoteFromPad(CAR_DATA* cp, int pad)
+{
+	if (cp == NULL)
+		return;
+
+	if (pad & CAR_PAD_FASTSTEER)
+	{
+		if (pad & CAR_PAD_RIGHT)
+		{
+			cp->wheel_angle += 64;
+			if (cp->wheel_angle > 511)
+				cp->wheel_angle = 511;
+		}
+		if (pad & CAR_PAD_LEFT)
+		{
+			cp->wheel_angle -= 64;
+			if (cp->wheel_angle < -511)
+				cp->wheel_angle = -511;
+		}
+	}
+	else
+	{
+		if (pad & CAR_PAD_RIGHT)
+		{
+			cp->wheel_angle += 32;
+			if (cp->wheel_angle > 352)
+				cp->wheel_angle = 352;
+		}
+		if (pad & CAR_PAD_LEFT)
+		{
+			cp->wheel_angle -= 32;
+			if (cp->wheel_angle < -352)
+				cp->wheel_angle = -352;
+		}
+	}
+
+	if ((pad & (CAR_PAD_LEFT | CAR_PAD_RIGHT)) == 0)
+	{
+		if (cp->wheel_angle < -64)
+			cp->wheel_angle += 64;
+		else if (cp->wheel_angle < 65)
+			cp->wheel_angle = 0;
+		else
+			cp->wheel_angle -= 64;
+	}
+}
+
 /* Once per sim frame, before the world steps: place every remote car at the
  * pose the playout cursor names. This is the ONLY writer of a remote car's
  * body now, so the engine and the snapshot stream cannot fight over it. */
@@ -1577,6 +1633,7 @@ void MpApplyRemoteCarPoses(void)
 		int vel[3], angVel[3];
 		short orient[4];
 		int k;
+		int wheel = 0, hasWheel = 0;
 
 		if (!pl->active || pl->isLocal || pl->carId < 0 || pl->carId >= MAX_CARS)
 			continue;
@@ -1661,12 +1718,35 @@ void MpApplyRemoteCarPoses(void)
 			for (j = 0; j < 3; j++)
 				angVel[j] = s1->angVel[j];
 
+			/* wheel_angle is a signed lock angle, not a wrapping heading. */
+			if (s0->hasWheel && s1->hasWheel)
+			{
+				wheel = (int)(((long long)s0->wheelAngle * (den - num) +
+					(long long)s1->wheelAngle * num) / den);
+				hasWheel = 1;
+			}
+			else if (s1->hasWheel)
+			{
+				wheel = s1->wheelAngle;
+				hasWheel = 1;
+			}
+			else if (s0->hasWheel)
+			{
+				wheel = s0->wheelAngle;
+				hasWheel = 1;
+			}
+
 			p->mode = 0;
 		}
 		else if (s1 != NULL)
 		{
 			/* Before the oldest sample: show it (the spawn case). */
 			MpSnapUse(s1, &x, &y, &z, &heading, orient, vel, angVel);
+			if (s1->hasWheel)
+			{
+				wheel = s1->wheelAngle;
+				hasWheel = 1;
+			}
 			p->mode = 1;
 		}
 		else
@@ -1680,6 +1760,11 @@ void MpApplyRemoteCarPoses(void)
 				dt = MP_INTERP_EXTRAP_MAX;
 
 			MpSnapUse(newest, &x, &y, &z, &heading, orient, vel, angVel);
+			if (newest->hasWheel)
+			{
+				wheel = newest->wheelAngle;
+				hasWheel = 1;
+			}
 
 			x += (int)((long long)vel[0] * dt / MP_FIXEDH);
 			y += (int)((long long)vel[1] * dt / MP_FIXEDH);
@@ -1689,6 +1774,11 @@ void MpApplyRemoteCarPoses(void)
 		}
 
 		MpPlayWriteBody(cp, x, y, z, heading, orient, vel, angVel);
+
+		if (hasWheel)
+			cp->wheel_angle = (short)wheel;
+		else
+			MpSteerRemoteFromPad(cp, gMp.padForPlayer[pl->id]);
 
 		/* Apply owner's synced siren state so the remote car lights up every
 		 * sim frame on its interpolated pose. */
@@ -1964,7 +2054,7 @@ void MpHandleColor(int connIndex, const unsigned char* p, int len)
 
 void MpSendOwnCarState(void)
 {
-	unsigned char buf[sizeof(MP_CARSTATE) + sizeof(MP_CARSTATE_ENTRY)];
+	unsigned char buf[sizeof(MP_CARSTATE) + sizeof(MP_CARSTATE_ENTRY) + MP_CARSTATE_WHEEL_SIZE];
 	MP_CARSTATE h;
 	MP_CARSTATE_ENTRY e;
 	MP_PLAYER* me = MpLocalPlayer();
@@ -2200,6 +2290,17 @@ void MpSendOwnCarState(void)
 	memcpy(buf + sizeof(h), &e, sizeof(e));
 	len = (int)(sizeof(h) + sizeof(e));
 
+	/* Optional wheel_angle tail (mp_proto.h): old peers ignore the extra 2 bytes. */
+	{
+		int16_t wheel = 0;
+
+		if (me->carId >= 0 && me->carId < MAX_CARS)
+			wheel = car_data[me->carId].wheel_angle;
+
+		memcpy(buf + len, &wheel, sizeof(wheel));
+		len += (int)sizeof(wheel);
+	}
+
 	/* The host is the hub: it broadcasts its OWN car to every client, and relays
 	 * each client's car on (MpHandleCarState does the relay). A client sends its
 	 * one car to the host. */
@@ -2349,13 +2450,25 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 	if (MpIsHost() && connIndex >= 0 && h.reserved[0] != 0)
 		MpHostNoteClientMode(MpConnPlayerId(connIndex), (int)h.reserved[0] - 1);
 
+	{
+	int tailOff = (int)sizeof(MP_CARSTATE) + n * (int)sizeof(MP_CARSTATE_ENTRY);
+	int haveWheels = (len >= tailOff + n * MP_CARSTATE_WHEEL_SIZE);
+
 	for (i = 0; i < n; i++)
 	{
 		MP_CARSTATE_ENTRY e;
 		MP_PLAYER* pl;
 		CAR_DATA* cp;
+		int16_t wheel = 0;
+		int hasWheel = 0;
 
 		memcpy(&e, p + sizeof(MP_CARSTATE) + i * sizeof(e), sizeof(e));
+
+		if (haveWheels)
+		{
+			memcpy(&wheel, p + tailOff + i * MP_CARSTATE_WHEEL_SIZE, sizeof(wheel));
+			hasWheel = 1;
+		}
 
 		/* A carstate may only describe its SENDER (as for pedstate): otherwise one
 		 * client could release or re-body another player's car on every machine.
@@ -2689,7 +2802,7 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 			 * SAMPLE on the owner's timeline, not as a pose to write now. The
 			 * playout buffer smooths the gaps between samples; MpApplyRemoteCarPoses
 			 * is the only writer of this car's body. */
-			MpPlayPush(pl->id, h.frame, &e);
+			MpPlayPush(pl->id, h.frame, &e, (int)wheel, hasWheel);
 
 			/* keep the remote car placed and alive: the engine spools a
 			 * non-local player car out of the world, so re-assert it
@@ -2965,6 +3078,7 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 		 * transition a late joiner needs most (it releases the parked body and lets
 		 * the stand-in pedestrian spawn), and relaying from inside the loop skipped
 		 * exactly that row. It also relayed a multi-row frame once per row. */
+	}
 	}
 
 	if (MpIsHost() && connIndex >= 0 && !forged)
