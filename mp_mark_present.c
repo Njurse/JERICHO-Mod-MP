@@ -155,6 +155,13 @@ void MpMarkHostDamage(int from, int damage, int maxDamage, const char* how);
 void MpHostBenchOut(int id, const char* how);
 static void MpRoundRepairTick(void);
 static void MpSpectateTick(int phase, int myId);
+static void MpSpectateRestore(const char* why);
+static int gMpSpectatePick = -1;	/* the player chosen with left/right; -1 = follow the marked one */
+static int gMpSpectatePinned;		/* gMpSpectatePin holds our car's pose */
+static int gMpSpectatePinCar = -1;
+static int gMpSpectatePid = -1;		/* the player the camera is on */
+static HANDLING_DATA gMpSpectatePinHd;
+static union RigidBodyState gMpSpectatePinSt;
 static void MpFoxTimerColour(int id);
 static int MpFoxDrawTimer(int id, int ms, int right, int y, int scale);
 static void MpFoxHudBuild(int phase, int marked, int myId, int since);
@@ -492,6 +499,8 @@ void MpMarkPresentClear(void)
 	gMpMarkPanelOn = gMpMarkArrowOn = gMpMarkMusicOn = 0;
 	gMp321Count = 0;
 	gMpGoFrame = -1;
+	if (gMpSpectating || gMpSpectatePinned)
+		MpSpectateRestore("round state cleared");	/* camera and world back on our car */
 	gMpSpectating = 0;
 	gMpSpectateCar = -1;
 	gMpMarkShownSeq = -1;
@@ -1004,13 +1013,120 @@ static void MpRoundRepairTick(void)
 }
 
 /* v24: benched in a live round (a late joiner WAITING, or OUT), the camera watches
- * the round -- the marked player's car, else the first in-round car -- and comes
- * back to our own car when we are in again. The car itself is held
- * (MpRoundHoldsCar); MpCarFailsafeTick still re-seats a camera left on no body. */
+ * the round and comes back to our own car when we are in again. The car itself is
+ * held (MpRoundHoldsCar); MpCarFailsafeTick still re-seats a camera left on no body.
+ *
+ * SPECTATOR FIX (mp 0.25):
+ *   - THE WORLD FOLLOWS THE CAMERA. Only cameraCarId used to move, but the engine
+ *     streams the map around player[0].worldCentreCarId (UpdatePlayers copies it
+ *     into spoolXZ every frame), so on a city map the watched car drove off into
+ *     unloaded regions: no roads, no buildings, the car floating in the void. The
+ *     world centre now follows the watched car and comes back with the camera.
+ *   - OUR CAR IS PINNED while the world is elsewhere: with its region unloaded the
+ *     held car had no ground, fell, and the death test fired under a spectator
+ *     (the wreck banner, a respawn to the level start). Its pose is kept as it was
+ *     when spectating began, still and whole, until we are back on it.
+ *   - LEFT / RIGHT SWITCH who is watched (the D-pad, which the round hold leaves
+ *     free); by default the camera follows the marked player (the fox, the bomb,
+ *     the getaway), then the first in-round car.
+ *   - EVERY WAY OUT restores the camera and the world centre: a round reset, the
+ *     mode changing, the mark state going away (MpMarkPresentClear) -- the clear
+ *     used to drop the flag and leave the camera on someone else's car for good. */
+
+/* the car slot `pid` drives, when they are a player in the round we may watch */
+static int MpSpectateCarOf(int pid, int myId)
+{
+	MP_PLAYER* p;
+
+	if (pid < 0 || pid >= MP_MAX_PLAYERS || pid == myId || !MpMarkInRound(pid))
+		return -1;
+
+	p = MpGetPlayer(pid);
+
+	if (p == NULL || p->carId < 0 || p->carId >= MAX_CARS ||
+		car_data[p->carId].controlType == CONTROL_TYPE_NONE || !JerCarSlotUsable(car_data[p->carId].ap.model))
+		return -1;
+
+	return p->carId;
+}
+
+/* the next watchable player after `from` in direction `dir` (+1 / -1), wrapping */
+static int MpSpectateStep(int from, int dir, int myId)
+{
+	int i, pid = from;
+
+	for (i = 0; i < MP_MAX_PLAYERS; i++)
+	{
+		pid = (pid + dir + MP_MAX_PLAYERS) % MP_MAX_PLAYERS;
+
+		if (MpSpectateCarOf(pid, myId) >= 0)
+			return pid;
+	}
+
+	return -1;
+}
+
+/* the world streams around our own car again, and the camera is back on it */
+static void MpSpectateRestore(const char* why)
+{
+	MP_PLAYER* me = MpLocalPlayer();
+	int own = (int)player[0].playerCarId;
+
+	if (gMpSpectatePinned)
+	{
+		gMpSpectatePinned = 0;
+		gMpSpectatePinCar = -1;
+	}
+
+	if (player[0].playerType == PLAYER_TYPE_CAR && own >= 0 && own < MAX_CARS)
+		player[0].worldCentreCarId = (char)own;
+
+	if (gMpSpectating && me != NULL && me->carId >= 0 && me->carId < MAX_CARS &&
+		player[0].playerType == PLAYER_TYPE_CAR)
+	{
+		player[0].cameraCarId = me->carId;
+		player[0].cameraAngle = car_data[me->carId].hd.direction + 1536;
+
+		if (gMpCtx != NULL)
+			gMpCtx->jer_log(gMpCtx, "[mp] spectate: back on our own car (slot %d, %s)\n", me->carId, why);
+	}
+
+	gMpSpectating = 0;
+	gMpSpectateCar = -1;
+	gMpSpectatePick = -1;
+	gMpSpectatePid = -1;
+}
+
+/* Our held car, kept exactly where it was while the world streams elsewhere. */
+static void MpSpectatePinTick(int carId)
+{
+	CAR_DATA* cp;
+
+	if (carId < 0 || carId >= MAX_CARS)
+		return;
+
+	cp = &car_data[carId];
+
+	if (!gMpSpectatePinned || gMpSpectatePinCar != carId)
+	{
+		gMpSpectatePinHd = cp->hd;
+		gMpSpectatePinSt = cp->st;
+		gMpSpectatePinCar = carId;
+		gMpSpectatePinned = 1;
+	}
+
+	cp->hd = gMpSpectatePinHd;
+	cp->st = gMpSpectatePinSt;
+	cp->st.n.linearVelocity[0] = cp->st.n.linearVelocity[1] = cp->st.n.linearVelocity[2] = 0;
+	cp->st.n.angularVelocity[0] = cp->st.n.angularVelocity[1] = cp->st.n.angularVelocity[2] = 0;
+	cp->hd.speed = 0;
+	cp->hd.wheel_speed = 0;
+}
+
 static void MpSpectateTick(int phase, int myId)
 {
 	MP_PLAYER* me = MpLocalPlayer();
-	int want, target = -1, id;
+	int want, target = -1, pid = -1;
 
 	want = me != NULL && myId >= 0 && phase == MP_MARK_PHASE_LIVE && MpMarkPresent(myId) &&
 		!MpMarkInRound(myId) && player[0].playerType == PLAYER_TYPE_CAR &&
@@ -1018,38 +1134,53 @@ static void MpSpectateTick(int phase, int myId)
 
 	if (want)
 	{
-		for (id = -1; id < MP_MAX_PLAYERS && target < 0; id++)
-		{
-			int pid = (id < 0) ? MpMarkMarked() : id;
-			MP_PLAYER* p = (pid >= 0 && pid != myId && MpMarkInRound(pid)) ? MpGetPlayer(pid) : NULL;
+		/* left / right: the next or previous player in the round (not while the
+		 * pause menu or the chat prompt has the pad) */
+		extern int pauseflag;	/* pause.h */
 
-			if (p != NULL && p->carId >= 0 && p->carId < MAX_CARS &&
-				car_data[p->carId].controlType != CONTROL_TYPE_NONE && JerCarSlotUsable(car_data[p->carId].ap.model))
-				target = p->carId;
+		if (gMpSpectating && pauseflag == 0 && !gMp.chatOpen)
+		{
+			int press = Pads[0].mapnew;
+			int dir = (press & MPAD_D_RIGHT) ? 1 : (press & MPAD_D_LEFT) ? -1 : 0;
+
+			if (dir != 0)
+			{
+				int from = gMpSpectatePick >= 0 ? gMpSpectatePick : gMpSpectatePid;
+				int next = MpSpectateStep(from < 0 ? (dir > 0 ? -1 : 0) : from, dir, myId);
+
+				if (next >= 0)
+					gMpSpectatePick = next;
+			}
+		}
+
+		/* the player chosen, while they are still in the round; else the marked
+		 * player; else the first in-round car */
+		if (gMpSpectatePick >= 0 && (target = MpSpectateCarOf(gMpSpectatePick, myId)) >= 0)
+			pid = gMpSpectatePick;
+		else
+		{
+			gMpSpectatePick = -1;
+
+			if ((target = MpSpectateCarOf(MpMarkMarked(), myId)) >= 0)
+				pid = MpMarkMarked();
+			else if ((pid = MpSpectateStep(-1, 1, myId)) >= 0)
+				target = MpSpectateCarOf(pid, myId);
 		}
 	}
 
 	if (!want || target < 0)
 	{
-		if (gMpSpectating && me != NULL && me->carId >= 0 && me->carId < MAX_CARS &&
-			player[0].playerType == PLAYER_TYPE_CAR)
-		{
-			player[0].cameraCarId = me->carId;
-			player[0].cameraAngle = car_data[me->carId].hd.direction + 1536;
-
-			if (gMpCtx != NULL)
-				gMpCtx->jer_log(gMpCtx, "[mp] spectate: back on our own car (slot %d)\n", me->carId);
-		}
-
-		gMpSpectating = 0;
-		gMpSpectateCar = -1;
+		if (gMpSpectating || gMpSpectatePinned)
+			MpSpectateRestore(!want ? "in again" : "nobody left to watch");
 		return;
 	}
 
 	if (!gMpSpectating)
 	{
 		if (MpMarkBench(myId) == MP_MARK_ENTRY_F_WAITING)
-			jer_notify("Round in progress - spectating until the next one", 3, 4);
+			jer_notify("Round in progress - spectating. LEFT/RIGHT to switch", 3, 4);
+		else
+			jer_notify("Spectating - LEFT/RIGHT to switch", 3, 4);
 	}
 
 	if (player[0].cameraCarId != target)
@@ -1058,11 +1189,32 @@ static void MpSpectateTick(int phase, int myId)
 		player[0].cameraAngle = car_data[target].hd.direction + 1536;
 	}
 
-	if (target != gMpSpectateCar && gMpCtx != NULL)
-		gMpCtx->jer_log(gMpCtx, "[mp] spectate: watching car slot %d (bench 0x%x)\n", target, MpMarkBench(myId));
+	/* the world streams where the camera is (city maps; an arena is all resident,
+	 * doSpooling 0, and its ground never goes away under our car) */
+	if (!gMultiplayerLevels)
+	{
+		player[0].worldCentreCarId = (char)target;
+		MpSpectatePinTick(me->carId);
+	}
+
+	if (target != gMpSpectateCar)
+	{
+		if (gMpCtx != NULL)
+			gMpCtx->jer_log(gMpCtx, "[mp] spectate: watching player %d (car slot %d, bench 0x%x, %s)\n",
+				pid, target, MpMarkBench(myId), gMpSpectatePick >= 0 ? "picked" : "auto");
+
+		if (gMpSpectating)
+		{
+			char line[JER_NOTIFY_TEXT_MAX];
+
+			snprintf(line, sizeof(line), "Spectating %s", MpMarkName(pid));
+			jer_notify(line, 2, 2);
+		}
+	}
 
 	gMpSpectating = 1;
 	gMpSpectateCar = target;
+	gMpSpectatePid = pid;
 }
 
 /* Every machine, once a frame in a match. */
