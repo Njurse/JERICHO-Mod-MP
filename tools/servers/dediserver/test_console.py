@@ -12,6 +12,7 @@ Run it from the servers directory or from here; it fixes up its own path.
 
 import os
 import socket
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -506,6 +507,32 @@ def main():
           server.relay_peer_state(pairs[6][0], m.TAG["ped"], pose, 6))
     check("the pose's pedModel is kept too", server.ped_models.get(6) == m.PED_MODEL_TANNER,
           repr(server.ped_models))
+
+    # -- optional wheel_angle tail is kept and re-broadcast unchanged
+    def _car_row(pid):
+        return m.CARSTATE_ENTRY.pack(pid, 1, 0, 0, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0,
+                                     0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0)
+
+    saved_cars, saved_wheels = dict(server.cars), dict(getattr(server, "car_wheel", {}))
+    server.cars.clear()
+    server.car_wheel.clear()
+    incoming = m.CARSTATE.pack(9, 1, 0, 0, 0) + _car_row(3) + struct.pack("<h", 320)
+    check("a 61-byte row plus a wheel tail is accepted", server.take_carstate(3, incoming))
+    check("the dedi stored the wheel angle", server.car_wheel.get(3) == 320, repr(server.car_wheel))
+    server.cars[4] = _car_row(4)    # an old client: a row and no tail
+    union = server.carstate_union(11)
+    n = m.CARSTATE.unpack_from(union, 0)[1]
+    tail_off = m.CARSTATE.size + n * m.CARSTATE_ENTRY.size
+    check("the union keeps a wheel tail for every row",
+          n == 2 and len(union) == tail_off + n * m.CARSTATE_WHEEL_SIZE, str(len(union)))
+    by_id = {}
+    for i in range(n):
+        pid = union[m.CARSTATE.size + i * m.CARSTATE_ENTRY.size]
+        by_id[pid] = struct.unpack_from("<h", union, tail_off + i * 2)[0]
+    check("the dedi relays wheel_angle untouched, and 0 for a peer with no tail",
+          by_id == {3: 320, 4: 0}, repr(by_id))
+    server.cars.clear(); server.cars.update(saved_cars)
+    server.car_wheel.clear(); server.car_wheel.update(saved_wheels)
 
     # -- stop sets the event the run loop watches
     server.cmd_stop("")

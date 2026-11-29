@@ -508,6 +508,7 @@ class Dedicated:
         self.lock = threading.Lock()
         self.clients = {}        # conn -> {"id", "name", "addr"}
         self.cars = {}           # playerId -> one MP_CARSTATE_ENTRY
+        self.car_wheel = {}      # playerId -> int16 wheel_angle from the optional carstate tail
         self.colors = {}         # playerId -> its MP_COLOR_ENTRY (8 bytes), the owner's word
         self.ped_models = {}     # playerId -> MP_PED_MODEL_* last reported by the owner
         self.stop = threading.Event()
@@ -792,8 +793,36 @@ class Dedicated:
     def carstate_union(self, frame):
         with self.lock:
             rows = list(self.cars.items())
+            wheels = [self.car_wheel.get(pid) for pid, _ in rows]
         hdr = m.CARSTATE.pack(frame & 0xFFFFFFFF, len(rows), 0, 0, 0)
-        return hdr + b"".join(e for _, e in rows)
+        body = b"".join(e for _, e in rows)
+        # Preserve the optional wheel_angle tail (count int16s after the 61-byte
+        # rows). Old clients ignore leftover bytes; dropping the tail here would
+        # leave remote cars with straight front wheels on a dedi.
+        if any(w is not None for w in wheels):
+            body += b"".join(struct.pack("<h", 0 if w is None else int(w)) for w in wheels)
+        return hdr + body
+
+    def take_carstate(self, pid, payload):
+        """Keep this sender's carstate row, and the optional wheel_angle tail."""
+        _f, count, _a, _b, _c = m.CARSTATE.unpack_from(payload, 0)
+        avail = (len(payload) - m.CARSTATE.size) // m.CARSTATE_ENTRY.size
+        nkept = min(count, max(0, avail))
+        tail_off = m.CARSTATE.size + nkept * m.CARSTATE_ENTRY.size
+        have_wheels = len(payload) >= tail_off + nkept * m.CARSTATE_WHEEL_SIZE
+        kept = False
+        with self.lock:
+            for i in range(nkept):
+                off = m.CARSTATE.size + i * m.CARSTATE_ENTRY.size
+                e = payload[off:off + m.CARSTATE_ENTRY.size]
+                if len(e) == m.CARSTATE_ENTRY.size and e[0] == pid:
+                    self.cars[e[0]] = e
+                    self.car_seen[pid] = time.monotonic()
+                    if have_wheels:
+                        self.car_wheel[pid] = struct.unpack_from(
+                            "<h", payload, tail_off + i * m.CARSTATE_WHEEL_SIZE)[0]
+                    kept = True
+        return kept
 
     def roster_bytes(self):
         """MP_ROSTER for the clients connected right now -- who is in the match.
@@ -1551,18 +1580,7 @@ class Dedicated:
 
                 if tag == m.TAG["carstate"]:
                     try:
-                        with self.lock:
-                            _f, count, _a, _b, _c = m.CARSTATE.unpack_from(payload, 0)
-                            # bound the loop by what actually arrived: a bogus count
-                            # must not spin, and a short frame must not read past it
-                            avail = (len(payload) - m.CARSTATE.size) // m.CARSTATE_ENTRY.size
-                            for i in range(min(count, max(0, avail))):
-                                off = m.CARSTATE.size + i * m.CARSTATE_ENTRY.size
-                                e = payload[off:off + m.CARSTATE_ENTRY.size]
-                                # a row may only describe its sender (as for JPPD)
-                                if len(e) == m.CARSTATE_ENTRY.size and e[0] == pid:
-                                    self.cars[e[0]] = e
-                                    self.car_seen[pid] = time.monotonic()
+                        self.take_carstate(pid, payload)
                     except Exception:
                         # a malformed frame is this connection's problem, not the
                         # server's: skip it and keep serving
@@ -1609,6 +1627,7 @@ class Dedicated:
                 info = self.clients.pop(conn, None)
                 if info:
                     self.cars.pop(info["id"], None)
+                    self.car_wheel.pop(info["id"], None)
                     self.car_seen.pop(info["id"], None)
                     self.joined_at.pop(info["id"], None)
                     self.colors.pop(info["id"], None)
