@@ -20,7 +20,8 @@ static struct
 	int firstSec;		/* MpModeFirstCountdownSec */
 	int roundSec;		/* MpModeRoundCountdownSec */
 	int phase;		/* MP_MARK_PHASE_* */
-	int minutes;
+	int minutes;		/* timeSec rounded up, for an older peer's display */
+	int timeSec;		/* the round time, seconds (MP_MARK.timeSec) */
 	int marked;		/* -1 = nobody */
 	int winner;		/* -1 = nobody */
 	unsigned seq;
@@ -50,6 +51,8 @@ static struct
 	long lastCopMs;		/* ...at this clockMs */
 	int endReason;		/* MP_MARK_END_* (v24) */
 	int bench[MP_MAX_PLAYERS];	/* 0 / MP_MARK_ENTRY_F_WAITING / _OUT (v24) */
+	int respPreset;		/* mp 0.25: forced MP_MODE_RESPAWN_P_*, 0 = the mode's own */
+	int swapPreset;		/* mp 0.25: forced MP_MODE_SWAP_P_*, 0 = the mode's own */
 } gMark;
 
 static int MpMarkIdOk(int id)
@@ -66,9 +69,29 @@ int MpMarkClampMinutes(int minutes)
 	return minutes;
 }
 
+int MpMarkClampSeconds(int seconds)
+{
+	if (seconds < MP_MARK_SECONDS_MIN)
+		return MP_MARK_SECONDS_MIN;
+	if (seconds > MP_MARK_SECONDS_MAX)
+		return MP_MARK_SECONDS_MAX;
+	return seconds;
+}
+
+int MpMarkDefaultSeconds(int mode)
+{
+	switch (mode)
+	{
+	case MP_GAMEMODE_BOMBTAG:	return 60;
+	case MP_GAMEMODE_FOXHOUNDS:	return 90;
+	case MP_GAMEMODE_COPSROBBERS:	return 120;
+	default:			return MP_MARK_MINUTES_DEFAULT * 60;
+	}
+}
+
 static int MpMarkFullMs(void)
 {
-	return gMark.minutes * 60 * 1000;
+	return gMark.timeSec * 1000;
 }
 
 static int MpMarkCount(void)
@@ -128,6 +151,11 @@ static void MpMarkUnbench(void)
 
 void MpMarkReset(int mode, int minutes)
 {
+	MpMarkResetSeconds(mode, MpMarkClampMinutes(minutes) * 60);
+}
+
+void MpMarkResetSeconds(int mode, int seconds)
+{
 	memset(&gMark, 0, sizeof(gMark));
 	gMark.mode = mode;
 	gMark.timer = MpModeTimerKind(mode);
@@ -137,13 +165,32 @@ void MpMarkReset(int mode, int minutes)
 	gMark.roundSec = MpModeRoundCountdownSec(mode);
 	gMark.firstMap = MpModeHasPreGame(mode);	/* a reset is a map load (the host's START) */
 	gMark.phase = MP_MARK_PHASE_WAITING;
-	gMark.minutes = MpMarkClampMinutes(minutes);
+	gMark.timeSec = MpMarkClampSeconds(seconds);
+	gMark.minutes = (gMark.timeSec + 59) / 60;
 	gMark.marked = -1;
 	gMark.winner = -1;
 	gMark.lastGetaway = -1;
 	gMark.firstPick = -1;
 	gMark.lastCop = -1;
 	gMark.have = gMark.timer != MP_MODE_TIMER_NONE;
+	gMark.respPreset = 0;
+	gMark.swapPreset = 0;
+	MpModeSetRulePresets(0, 0);
+}
+
+void MpMarkSetRulePresets(int respawnPreset, int swapPreset)
+{
+	respawnPreset = (respawnPreset > 0 && respawnPreset < MP_MODE_RESPAWN_P_COUNT) ? respawnPreset : 0;
+	swapPreset = (swapPreset > 0 && swapPreset < MP_MODE_SWAP_P_COUNT) ? swapPreset : 0;
+
+	if (gMark.respPreset != respawnPreset || gMark.swapPreset != swapPreset)
+	{
+		gMark.respPreset = respawnPreset;
+		gMark.swapPreset = swapPreset;
+		gMark.revision++;
+	}
+
+	MpModeSetRulePresets(respawnPreset, swapPreset);
 }
 
 static int MpMarkOneClock(void)
@@ -712,6 +759,54 @@ int MpMarkOut(int playerId, unsigned rnd)
 	return 0;	/* fewer than two left: the next tick ends it void */
 }
 
+int MpMarkForceEnd(void)
+{
+	if (gMark.timer == MP_MODE_TIMER_NONE ||
+		(gMark.phase != MP_MARK_PHASE_LIVE && gMark.phase != MP_MARK_PHASE_COUNTDOWN))
+		return 0;
+
+	if (gMark.timer != MP_MODE_TIMER_GETAWAY)
+		gMark.marked = -1;
+
+	gMark.countdownMs = 0;
+	gMark.countdownTotalMs = 0;
+	gMark.countdownFirst = 0;
+	MpMarkEnd(-1, MP_MARK_END_VOID);
+	return MP_MARK_EV_END;
+}
+
+int MpMarkForceRestart(unsigned rnd)
+{
+	if (gMark.timer == MP_MODE_TIMER_NONE)
+		return 0;
+
+	gMark.firstMap = 0;
+	gMark.countdownMs = 0;
+	gMark.countdownTotalMs = 0;
+	gMark.countdownFirst = 0;
+	gMark.intermissionMs = 0;
+	gMark.heat = 0;
+	gMark.winner = -1;
+	gMark.endReason = MP_MARK_END_NONE;
+	gMark.dmgLive = 0;
+	gMark.dmgLast = 0;
+	gMark.dmgAcc = 0;
+	gMark.lastCop = -1;
+	gMark.lastCopMs = 0;
+	gMark.driveAcc = 0;
+	memset(gMark.hitUntil, 0, sizeof(gMark.hitUntil));
+
+	if (MpMarkStartable())
+		return MpMarkStart(rnd);
+
+	gMark.phase = MP_MARK_PHASE_WAITING;
+	gMark.marked = -1;
+	gMark.seq = (gMark.seq + 1) & 0xFFFF;
+	MpMarkFreshClocks();
+	gMark.revision++;
+	return 0;
+}
+
 int MpMarkHeat(void)
 {
 	return gMark.timer == MP_MODE_TIMER_GETAWAY ? gMark.heat : 0;
@@ -744,12 +839,14 @@ int MpMarkBuild(unsigned char* out, int cap)
 	h.marked = (uint8_t)(MpMarkIdOk(gMark.marked) ? gMark.marked : MP_MARK_NONE);
 	h.winner = (uint8_t)(MpMarkIdOk(gMark.winner) ? gMark.winner : MP_MARK_NONE);
 	h.minutes = (uint8_t)gMark.minutes;
+	h.timeSec = (uint16_t)gMark.timeSec;
 	h.count = (uint8_t)n;
 	h.seq = (uint16_t)gMark.seq;
 	h.sharedDs = (uint16_t)MpMarkDs(gMark.sharedMs);
 	h.countdownDs = (uint16_t)MpMarkDs(gMark.countdownMs);
 	h.endReason = (uint8_t)(gMark.phase == MP_MARK_PHASE_ENDED ? gMark.endReason : MP_MARK_END_NONE);
 	h.flags = (uint8_t)(gMark.timer == MP_MODE_TIMER_GETAWAY && gMark.dmgLive ? MP_MARK_F_DAMAGE : 0);
+	h.flags |= (uint8_t)((gMark.respPreset << MP_MARK_F_RESP_SHIFT) | (gMark.swapPreset << MP_MARK_F_SWAP_SHIFT));
 	memcpy(out, &h, sizeof(h));
 
 	n = 0;
@@ -803,11 +900,15 @@ int MpMarkApply(const unsigned char* p, int len)
 	gMark.marked = h.marked == MP_MARK_NONE || !MpMarkIdOk(h.marked) ? -1 : h.marked;
 	gMark.winner = h.winner == MP_MARK_NONE || !MpMarkIdOk(h.winner) ? -1 : h.winner;
 	gMark.minutes = MpMarkClampMinutes(h.minutes);
+	gMark.timeSec = h.timeSec != 0 ? MpMarkClampSeconds(h.timeSec) : gMark.minutes * 60;
 	gMark.seq = h.seq;
 	gMark.sharedMs = (int)h.sharedDs * 100;
 	gMark.countdownMs = (int)h.countdownDs * 100;
 	gMark.endReason = h.endReason;
 	gMark.dmgLive = (h.flags & MP_MARK_F_DAMAGE) ? 1 : 0;
+	gMark.respPreset = (h.flags & MP_MARK_F_RESP_MASK) >> MP_MARK_F_RESP_SHIFT;
+	gMark.swapPreset = (h.flags & MP_MARK_F_SWAP_MASK) >> MP_MARK_F_SWAP_SHIFT;
+	MpMarkSetRulePresets(gMark.respPreset, gMark.swapPreset);
 
 	/* first vs per-round is host-only; a client infers from remaining vs the
 	 * later total (firstSec*1000 is 5000, later is 4000 for Fox/Bomb). Once
@@ -873,6 +974,7 @@ int MpMarkPhase(void)		{ return gMark.phase; }
 int MpMarkMarked(void)		{ return gMark.marked; }
 int MpMarkWinner(void)		{ return gMark.winner; }
 int MpMarkMinutes(void)		{ return gMark.minutes; }
+int MpMarkSeconds(void)		{ return gMark.timeSec; }
 unsigned MpMarkSeq(void)	{ return gMark.seq; }
 
 int MpMarkPresent(int playerId)

@@ -40,7 +40,7 @@ supervisor (or a test) can pipe commands in.
 --port N             TCP session port (default 1318)
 --name "..."         name shown in the browser / registered with the master
 --city N             GameLevel the clients should load (0..3)
---arena N            which of that city's two multiplayer maps (0 or 1; the game's
+--arena N            which of that city's multiplayer maps (0 or 1, Vegas 0..3; the game's
                      -mp 0 / -mp 1). Default 0
 --gamemode MODE      the game mode, by id or name (default 0): 0 takearide,
                      1 foxnhounds, 2 carbombtag, 3 copsnrobbers (also ride / fox /
@@ -54,6 +54,9 @@ supervisor (or a test) can pipe commands in.
 --cop-difficulty N   0..2 (default 1)
 --cop-immunity       cops exist but never come after anyone
 --invulnerable       cars take no damage
+--allow-cheats / --no-cheats
+                     players may use the pause menu's cheats (immunity, invulnerability,
+                     respawn, super turbo, instant car change). Default: Take a Ride only
 --intermission SEC   round modes: seconds between a round ending and the next (3..30,
                      default 8; config "intermission_s", console `intermission N`)
 --log-level debug|info|warning|error
@@ -75,6 +78,11 @@ defaults as an in-game host). They are packed for the wire exactly like the game
 `MP_RULES_PACK`. An older config with only the packed `"rules"` int still works (the
 server logs a deprecation line); note `"rules": 0` means cops OFF, so replace it with
 the readable keys to get cops.
+
+`"allow_cheats"` (mp 0.25) decides whether players may use the pause menu's own
+cheats. `null` (the default) follows the current mode: on in Take a Ride, off in
+every contest, re-decided whenever a vote changes the mode. `true` or `false` forces
+it for every mode.
 
 CLI flags override the config file. The config file is optional — with none, the
 built-in defaults are used.
@@ -110,8 +118,12 @@ existing file). Updates and `git pull` therefore leave your settings alone.
                             // Optional: a file without it runs mode 0. Sent in the
                             // welcome, the start, the beacon and the master advert;
                             // see ../../../docs/GAMEMODES.md
-  // "mode_time": 3,        // OPTIONAL, not in the defaults: modes 1-3's time
-                            // in minutes, clamped 1..5; missing = 3. The server
+  // "mode_time_s": 90,     // OPTIONAL (mp 0.25): modes 1-3's time in SECONDS,
+                            // 30..600. Missing = "mode_time" below if set, else
+                            // the mode's own default: Car Bomb Tag 60, Fox n
+                            // Hounds 90, Cops n Robbers 120. --mode-time-s too.
+  // "mode_time": 3,        // OPTIONAL, older: the time in whole minutes,
+                            // clamped 1..5; mode_time_s wins over it. The server
                             // referees them itself (tags from the carstates it
                             // keeps) and sends JPMK; never written into your file
   "max_players": 16,        // 16 is the protocol cap (MP_MAX_PLAYERS); slot 0 is the server
@@ -160,9 +172,12 @@ the other players; the reply comes back privately. `!help` lists what *you* can 
 | `!admin add\|remove <slot\|name\|uuid>`, `!admin list` | admin | manage the admins list; **saved to dediserver.json** |
 | `!motd [text\|save]` | admin | show or set the join greeting; `!motd save` writes it to the file |
 | `!say <text>` | admin | a line from the server to everyone |
-| `!vote city <city>`, `!vote city <city> mp [0\|1]`, `!vote mp [0\|1]`, `!vote` / `!vote cancel` | everyone / admin to cancel | vote for the full city or its multiplayer map (see below) |
+| `!map <city> [mp [0-3]] [save]`, `!map mp [0-3] [save]` | admin | switch map immediately (cancels any active vote; `save` writes `dediserver.json`) |
+| `!mode [id\|name] [minutes] [save]`, `!modetime <1..5>` | everyone (view) / admin (change) | show or switch game mode (`takearide`, `fox`, `bomb`, `cnr`) and round time |
+| `!endround`, `!restart` | admin | end the active timed round now, or restart the current round |
+| `!vote city <city>`, `!vote city <city> mp [0\|1]`, `!vote mp [0\|1]`, `!vote` / `!vote cancel` / `!endvote` | everyone / admin to cancel | vote for the full city or its multiplayer map (see below) |
 
-`cops`, `difficulty`, `time`, `weather`, `motd` and `admin` also work at the server
+`map`, `mode`, `modetime`, `endvote`, `endround`, `restart`, `vote`, `cops`, `difficulty`, `time`, `weather`, `motd` and `admin` also work at the server
 console. Every admin command is logged with who ran it. Joins and leaves are
 announced in chat (`"announce_joins": false` turns that off). Saving rewrites
 `dediserver.json` atomically and keeps your other keys, but not comments or layout.
@@ -172,7 +187,7 @@ announced in chat (`"announce_joins": false` turns that off). Saving rewrites
 `!vote city <city>` starts a vote for the full single-player city map. Add `mp` to
 target that city's multiplayer map; the optional `0` or `1` selects an explicit
 arena: `!vote city <city> mp`, `!vote city <city> mp 0`, or
-`!vote city <city> mp 1`. Use `!vote mp [0|1]` to change only the multiplayer
+`!vote city <city> mp 1`. Use `!vote mp [0-3]` to change only the multiplayer
 map in the current city. The legacy `!vote <city>` form selects the full city map.
 One vote per player id. The vote passes when the configured threshold is met, or
 fails after its duration; admins can use `!vote cancel`.
@@ -190,7 +205,7 @@ that the full city remains active and doesn't auto-end on the target game build
 before deploying it publicly.
 
 Keys: `"vote"` (`false` turns `!vote` off), `"vote_duration"` (seconds, 30),
-`"vote_threshold"` (fraction that must be exceeded, 0.5), `"vote_cooldown"` (60).
+`"vote_threshold"` (fraction that must be exceeded, 0.5), `"vote_cooldown"` (15).
 
 ### Map rotation
 
@@ -199,7 +214,8 @@ the server announces the next stop, waits 4 s, switches and reconnects everyone
 (the same rejoin as a vote). `"rotation"` is the ordered list of stops, each
 `"chicago mp 0"`, `"havana mp 1"`, `"vegas city"`, or
 `{"city": 1, "map_mode": "mp", "arena": 0, "area": -1}`. Without it the order is
-every city's two multiplayer maps, city by city. `area` is reserved for stops
+every city's multiplayer maps, city by city (Vegas MP 2 and 3 included, but skipped
+while any player lacks their files). `area` is reserved for stops
 inside one map (arenas within the big city map) and must be `-1` for now. A
 rotation step is never saved: `dediserver.json` is not rewritten, and neither key
 is added to it (both default in code). A vote resets the round count. The
@@ -456,3 +472,12 @@ forwarded, the clocks win and lose, and `mode_time` is optional:
 python JERICHO/MODS/mp/tools/servers/dediserver/test_round.py
 python JERICHO/MODS/mp/tools/servers/dediserver/test_marks.py
 ```
+
+### Vegas MP 2 and 3
+
+Vegas has two extra multiplayer maps (MP 2 and MP 3, the cut Ghost Town / North Las
+Vegas regions). They are not in the retail mission list: each player's own
+`BAKE_D1_CARS` builds them from their `DRIVER2/MISSIONS/MISSIONS.BLK`
+(`tools/make_vegas_arenas.py`). The game reports whether it has them when it joins
+(the hello's `JPAR` block), and the server only rotates or votes to them while every
+player does. The server itself needs no game data for this.

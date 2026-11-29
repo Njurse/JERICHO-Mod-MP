@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import dediserver as d          # noqa: E402
 HERE_T = os.path.dirname(os.path.abspath(__file__))
 import mp_test as m             # noqa: E402
+from serverkit import Console   # noqa: E402
 
 GOOD = '''
 loaded = []
@@ -84,6 +85,13 @@ def say(server, conn, text):
     server.sent.clear()
     server._chat(conn, m.CHAT.pack(info["id"], 0, 0, 0, text.encode()), info["id"], info["name"])
     return list(server.sent)
+
+
+def con_run(srv, line):
+    """Run a console command the way Console.dispatch does, and return its text."""
+    name, _, rest = line.strip().partition(" ")
+    cmd = srv.console.commands.get(name)
+    return "" if cmd is None else (cmd[2](rest.strip()) or "")
 
 
 def main():
@@ -183,7 +191,7 @@ def main():
         out = say(server, boss, "!weather snow")
         check("!weather refuses an unknown name", "usage" in out[0][1] and server.cfg["weather"] == "rain", out)
         w = m.WELCOME.unpack(server._welcome(3, 1))
-        check("welcome carries time/weather/rules", w[10] == 3 and w[11] == 1 and w[14] == server.cfg["rules"], w)
+        check("welcome carries time/weather/rules", w[10] == 3 and w[11] == 1 and w[14] == server.rules_now() & 0xFF, w)
 
         # -- !admin add/remove/list, persisted
         import json
@@ -342,7 +350,7 @@ def main():
               and mv.parse_target("havana") == (1, "city", None),
               [mv.parse_target(x) for x in ("mp 1", "city rio mp 0", "havana mp 1", "havana")])
         out = say(ms, ma, "!vote mp 2")
-        check("vote: mp is 0 or 1", "mp is 0 or 1" in out[-1][1], out)
+        check("vote: mp 2 is Vegas only", "only mp 0 and mp 1" in out[-1][1], out)
         out = say(ms, ma, "!vote city")
         check("vote: !vote city needs a city", "usage" in out[-1][1], out)
         out = say(ms, ma, "!vote city chicago mp")
@@ -379,7 +387,7 @@ def main():
         w = m.WELCOME.unpack(ms._welcome(1, 1))
         check("vote: a joiner is told the multiplayer map and arena", w[6] == 1 and w[7] == 1, w)
         check("vote: the start frame carries shape, rules and arena",
-              ms.session_spare() & 1 == 1 and (ms.session_spare() >> 1) & 0x7F == ms.cfg["rules"] & 0x7F
+              ms.session_spare() & 1 == 1 and (ms.session_spare() >> 1) & 0x7F == ms.rules_now() & 0x7F
               and (ms.session_spare() >> 8) & 1 == 1, hex(ms.session_spare()))
 
         # -- !vote mp 0|1 alone changes only the map, in the same city
@@ -495,6 +503,84 @@ def main():
             got = json.load(f)
         check("cfg: masterserver config gains missing keys, keeps its own",
               got["port"] == 8100 and got["motd"] == "hi" and set(ms.DEFAULTS) <= set(got), got)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # -- admin map / endvote / endround / restart + 15 s default vote cooldown
+    tmp = tempfile.mkdtemp()
+    try:
+        asrv = build(tmp, city=0, arena=0, gamemode=1, vote_duration=30)  # no vote_cooldown -> default 15 s
+        asrv.console = Console(d.Log("warning"), asrv.console_commands())  # the test's own; never started
+        av = dict(asrv.plugins.plugins)["vote"]
+        aclock = [100.0]
+        av.now = lambda: aclock[0]
+        p1 = join(asrv, 1, "Ann", "11111111-1111-4111-8111-111111111111")
+        p2 = join(asrv, 2, "Ben", "22222222-2222-4222-8222-222222222222")
+        adm = join(asrv, 3, "Boss", ADMIN_NORM)
+
+        # non-admin rejected
+        out = say(asrv, p1, "/map havana mp 1")
+        check("admin map: non-admin rejected", "!map is for admins" in out[-1][1], out)
+        out = say(asrv, p1, "/endvote")
+        check("admin endvote: non-admin rejected", "!endvote is for admins" in out[-1][1], out)
+        out = say(asrv, p1, "/endround")
+        check("admin endround: non-admin rejected", "!endround is for admins" in out[-1][1], out)
+        out = say(asrv, p1, "/restart")
+        check("admin restart: non-admin rejected", "!restart is for admins" in out[-1][1], out)
+
+        # 15s default cooldown after vote expires
+        say(asrv, p1, "/vote havana")
+        aclock[0] += 31
+        asrv.plugins.call("on_tick")
+        out = say(asrv, p2, "/vote rio")
+        check("vote: default cooldown blocks at 0 s", "next vote in 15s" in out[-1][1], out)
+        aclock[0] += 14
+        out = say(asrv, p2, "/vote rio")
+        check("vote: default cooldown still blocks at 14 s", "next vote in 1s" in out[-1][1], out)
+        aclock[0] += 1.1
+        out = say(asrv, p2, "/vote rio")
+        check("vote: default cooldown clears at 15 s",
+              any("started a vote to switch to RIO" in t for _, t in out), out)
+
+        # !endvote (and console)
+        out = say(asrv, adm, "/endvote")
+        check("admin endvote: cancels active vote", any("cancelled" in t for _, t in out), out)
+        check("admin endvote: console gets status", "no vote" in con_run(asrv, "endvote"))
+
+        # !map (force map immediately, cancelling any active vote, and console)
+        say(asrv, p1, "/vote havana")
+        out = say(asrv, adm, "/map vegas mp 1")
+        check("admin map: switches immediately without vote",
+              asrv.city == 2 and asrv.map_shape == 1 and asrv.arena == 1
+              and any("Map changed to VEGAS mp 1 by admin Boss" in t for _, t in out), (asrv.city, asrv.arena, out))
+        res = con_run(asrv, "map chicago mp 0")
+        check("console map: switches immediately",
+              "switched to CHICAGO mp 0" in res and asrv.city == 0 and asrv.arena == 0, (res, asrv.city, asrv.arena))
+
+        # !endround and !restart (on active timed mode)
+        with asrv.lock:
+            asrv.clients[p1]["car"] = 1
+            asrv.clients[p2]["car"] = 2
+            asrv.clients[adm]["car"] = 3
+        asrv._mark_step(0)   # WAITING -> COUNTDOWN
+        asrv._mark_step(5000) # COUNTDOWN -> LIVE
+        check("round setup: live before !endround", asrv.mark.phase == m.MARK_PHASE_LIVE, asrv.mark.phase)
+        out = say(asrv, adm, "/endround")
+        check("admin endround: ends live round",
+              asrv.mark.phase == m.MARK_PHASE_ENDED and any("Round ended by admin Boss" in t for _, t in out),
+              (asrv.mark.phase, out))
+        out = say(asrv, adm, "/restart")
+        check("admin restart: restarts into countdown",
+              asrv.mark.phase == m.MARK_PHASE_COUNTDOWN and any("Round restarted by admin Boss" in t for _, t in out),
+              (asrv.mark.phase, out))
+        res = con_run(asrv, "endround")
+        check("console endround: ends countdown round",
+              "Round ended by the console" in res and asrv.mark.phase == m.MARK_PHASE_ENDED,
+              (res, asrv.mark.phase))
+        res = con_run(asrv, "restart")
+        check("console restart: restarts into countdown",
+              "Round restarted by the console" in res and asrv.mark.phase == m.MARK_PHASE_COUNTDOWN,
+              (res, asrv.mark.phase))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

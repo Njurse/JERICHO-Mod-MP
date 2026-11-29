@@ -120,7 +120,7 @@ int MpOnCarEngine(void* userdata, void* args)
 		return JER_RESULT_CONTINUE;
 
 	/* a cheat: Take a Ride's alone in a session (the saved switch is kept) */
-	if (gMp.running && !MpModeAllowsCheats(gMp.gamemode))
+	if (!MpCheatsAllowed())
 		return JER_RESULT_CONTINUE;
 
 	scaled = (long long)a->thrust * MP_SUPER_TURBO_MUL;
@@ -375,6 +375,7 @@ int MpOnGameStart(void* userdata, void* args)
 	 * Set for single player too, so the module has one "level is really up"
 	 * signal there as well (the test levers read it). */
 	gMp.gameStarted = 1;
+	MpCarMemoryLevelStart();	/* every level start may need the picked car back */
 
 	if (!MpIsActive())
 	{

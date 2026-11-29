@@ -166,6 +166,7 @@ PED_MODEL_CIVILIAN = 3
 # (playerId, on, r, g, b, pedModel, 2 spare). (MP_CHANNEL is CHANNEL, below.)
 HIT = struct.Struct("<BB2xiiiI3i")
 HIT_F_TRAFFIC = 0x01
+HIT_F_PROBE = 0x02             # mp_proto.h MP_HIT_F_PROBE (mp 0.25): the distance probe, a push and never a tag
 # MP_STATS (count + 3 reserved) + 12-byte MP_STATS_ENTRY rows: playerId, lossPct
 # (0xFF = unknown), pingMs, rxBps, txBps -- each player's link to the hub.
 STATS = struct.Struct("<B3x")
@@ -291,24 +292,32 @@ MARK_END_ESCAPE = 3
 MARK_END_LEAVE = 4
 MARK_END_VOID = 5
 MARK_F_DAMAGE = 0x01                    # mp_proto.h MP_MARK_F_DAMAGE (v24)
+MARK_F_RESP_SHIFT, MARK_F_SWAP_SHIFT = 3, 6      # mp_proto.h: shared respawn / car-swap presets on JPMK flags
+RESPAWN_PRESETS = {"free": 1, "round": 2, "delay": 3, "between": 4, "none": 4, "out": 4}   # mp_mode.h MP_MODE_RESPAWN_P_*
+SWAP_PRESETS = {"round": 1, "free": 2, "locked": 3}                                          # MP_MODE_SWAP_P_*
 MARK_NONE = 0xFF                        # mp_proto.h MP_MARK_NONE
 MARK_MINUTES_MIN = 1                    # mp_proto.h MP_MARK_MINUTES_*
 MARK_MINUTES_MAX = 5
 MARK_MINUTES_DEFAULT = 3
+MARK_SECONDS_MIN = 30                   # mp_proto.h MP_MARK_SECONDS_* (mp 0.25: MP_MARK.timeSec)
+MARK_SECONDS_MAX = 600
+MARK_SECONDS_STEP = 15
 
 
 def build_mark(gamemode, phase, marked, winner, minutes, seq, shared_ds, rows, countdown_ds=0,
-               end_reason=0, flags=0):
+               end_reason=0, flags=0, time_sec=0):
     """MP_MARK + MP_MARK_ENTRY rows. `rows` is [(playerId, remainDs)] or
     [(playerId, remainDs, flags)] (MARK_ENTRY_F_*); marked / winner None or -1 =
-    MP_MARK_NONE; end_reason MARK_END_*, flags MARK_F_* (v24); written in
+    MP_MARK_NONE; end_reason MARK_END_*, flags MARK_F_* (v24); time_sec the round
+    time in seconds (mp 0.25, the old spare; 0 = use minutes); written in
     ascending player id."""
     rows = sorted(rows)[:MAX_PLAYERS]
     mk = MARK_NONE if marked is None or marked < 0 else marked & 0xFF
     wn = MARK_NONE if winner is None or winner < 0 else winner & 0xFF
     out = bytearray(MARK.pack(gamemode & 0xFF, phase & 0xFF, mk, wn, minutes & 0xFF, len(rows),
                               seq & 0xFFFF, min(int(shared_ds), 0xFFFF),
-                              min(int(countdown_ds), 0xFFFF), end_reason & 0xFF, flags & 0xFF, 0))
+                              min(int(countdown_ds), 0xFFFF), end_reason & 0xFF, flags & 0xFF,
+                              int(time_sec) & 0xFFFF))
     for row in rows:
         pid, ds = row[0], row[1]
         flags = row[2] if len(row) > 2 else 0
@@ -320,7 +329,7 @@ def parse_mark(payload):
     """dict of the snapshot, or None when short / count out of range (MpMarkApply)."""
     if len(payload) < MARK.size:
         return None
-    gm, phase, mk, wn, minutes, count, seq, shared, countdown, end_reason, mflags, _spare = MARK.unpack_from(payload, 0)
+    gm, phase, mk, wn, minutes, count, seq, shared, countdown, end_reason, mflags, time_sec = MARK.unpack_from(payload, 0)
     if count > MAX_PLAYERS or len(payload) < MARK.size + count * MARK_ENTRY.size:
         return None
     raw = [MARK_ENTRY.unpack_from(payload, MARK.size + i * MARK_ENTRY.size) for i in range(count)]
@@ -328,6 +337,7 @@ def parse_mark(payload):
             "winner": -1 if wn == MARK_NONE else wn, "minutes": minutes, "seq": seq,
             "shared_ds": shared, "countdown_ds": countdown,
             "end_reason": end_reason, "flags": mflags,
+            "time_sec": time_sec if time_sec else minutes * 60,
             "rows": [(pid, ds) for pid, _f, ds in raw],
             "ready": sorted(pid for pid, f, _ds in raw if f & MARK_ENTRY_F_READY),
             "waiting": sorted(pid for pid, f, _ds in raw if f & MARK_ENTRY_F_WAITING),
@@ -372,12 +382,14 @@ HELLO_ID_TAG = b"JPID"                   # mp_proto.h MP_HELLO_ID_TAG
 PLAYER_ID_LEN = 16                      # mp_proto.h MP_PLAYER_ID_LEN
 HELLO_VER_TAG = b"JPVR"                  # mp_proto.h MP_HELLO_VER_TAG
 HELLO_VER_MAX = 16                      # mp_proto.h MP_HELLO_VER_MAX (JPID+JPVR < one 42-byte row)
+HELLO_ARENA_TAG = b"JPAR"                # mp_proto.h MP_HELLO_ARENA_TAG (mp 0.25, last)
+HELLO_ARENA_VEGAS23 = 0x01              # MP_HELLO_ARENA_VEGAS23: Vegas MP 2/3 installed
 HELLO_PW_TAG = b"JPPW"                   # mp_proto.h MP_HELLO_PW_TAG (opt-in: only with a password)
 PASSWORD_MAX = 15                       # mp_proto.h MP_PASSWORD_MAX
 REJECT_PASSWORD = 6                     # mp_proto.h MP_REJECT_PASSWORD
 
 
-def build_hello(name, mods=(), build=0, player_id=None, version=None, password=None):
+def build_hello(name, mods=(), build=0, player_id=None, version=None, password=None, arenas=None):
     """MP_HELLO + its manifest, then (optionally) the JPID player-id block and
     the JPVR build block (the game sends both; JPVR only after JPID)."""
     body = HELLO.pack(PROTO, SDK, build, 0, name.encode()[:31], len(mods), 0, 0, 0)
@@ -393,7 +405,32 @@ def build_hello(name, mods=(), build=0, player_id=None, version=None, password=N
     if password:
         pw = password.encode("ascii", "replace")[:PASSWORD_MAX]
         body += HELLO_PW_TAG + bytes([len(pw)]) + pw
+    if arenas is not None:
+        body += HELLO_ARENA_TAG + bytes([int(arenas) & 0xFF])
     return body
+
+
+def parse_hello_arenas(payload):
+    """The JPAR extra-arena bits (MP_HELLO_ARENA_*) after the manifest and the
+    optional JPID / JPVR / JPPW blocks; 0 for a client that sent none (older)."""
+    if len(payload) < HELLO.size:
+        return 0
+    modc = HELLO.unpack_from(payload, 0)[5]
+    at = HELLO.size + modc * MODI.size
+    if payload[at:at + 4] == HELLO_ID_TAG and len(payload) >= at + 4 + PLAYER_ID_LEN:
+        at += 4 + PLAYER_ID_LEN
+    if payload[at:at + 4] == HELLO_VER_TAG and len(payload) >= at + 5:
+        at += 5 + payload[at + 4]
+    if payload[at:at + 4] == HELLO_PW_TAG and len(payload) >= at + 5:
+        at += 5 + payload[at + 4]
+    if payload[at:at + 4] == HELLO_ARENA_TAG and len(payload) >= at + 5:
+        return payload[at + 4]
+    return 0
+
+
+def arena_count(city):
+    """mp_session.c MpArenaCount: Vegas (2) has MP 0..3, every other city MP 0/1."""
+    return 4 if int(city) == 2 else 2
 
 
 def parse_hello_password(payload):

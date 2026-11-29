@@ -75,8 +75,17 @@ typedef struct MP_CONFIG
 				 * same axis as `cops`: this leaves them on the map and
 				 * takes away their reason to bother you. */
 	int  invuln;			/* 1 = no car can be damaged (gInvincibleCar) */
+	int  allowCheats[MP_GAMEMODE_COUNT];	/* mp 0.25, [mp] allow_cheats_<mode>: the pause
+					 * menu's cheats in a session of that mode (default:
+					 * on in Take a Ride, off elsewhere) */
 	/* HOST DEFAULTS for the round modes, saved like the rules above */
-	int  modeMinutes;		/* [mp] mode_minutes: a timer mode's clock, 1..5 */
+	int  modeMinutes;		/* retired (mp 0.25): read by nothing; see modeSeconds */
+	int  modeSeconds[MP_GAMEMODE_COUNT];	/* [mp] round_seconds_<mode>: each round mode's
+					 * clock in seconds, MP_MARK_SECONDS_MIN..MAX
+					 * (MpMarkDefaultSeconds when unset) */
+	int  respawnPreset[MP_GAMEMODE_COUNT];	/* [mp] respawn_preset_<mode>: free | round | delay |
+					 * between ("" = the mode's own), mp_mode.h */
+	int  swapPreset[MP_GAMEMODE_COUNT];	/* [mp] car_swap_preset_<mode>: round | free | locked */
 	int  intermissionSec;		/* [mp] intermission_seconds: ENDED -> next round, 3..30 (default 8) */
 	int  palette;			/* palette: our car's colour variant 0..5 (defaultPlayerPalette) */
 	int  chatHoldSec;		/* chat_hold_seconds: full-brightness time of a chat line */
@@ -125,6 +134,8 @@ typedef struct MP_PLAYER
 					 * owner-authoritative, like the palette. Applied after a rebuild. */
 	int  isLocal;			/* 1 = this machine's own player */
 	int  hasPlayerId;		/* the HELLO carried a JPID block (host side) */
+	int  arenaBits;			/* mp 0.25: MP_HELLO_ARENA_* the HELLO reported (host side;
+					 * 0 = an older client, or none installed) */
 	unsigned char playerId[MP_PLAYER_ID_LEN];	/* that block's id */
 	int  connected;			/* peer link still alive */
 	int  isHost;			/* the host's own row (first in the list) */
@@ -228,6 +239,7 @@ typedef struct MP_STATE
 	int ruleDiff;
 	int ruleImmune;
 	int ruleInvuln;
+	int ruleCheats;			/* mp 0.25: MP_RULE_CHEATS in force (MpCheatsAllowed) */
 	int ruleSet;
 	int localPlaced;
 	int liveJoin;			/* client joined a match already in progress: no gather, place on a road */
@@ -668,6 +680,26 @@ void MpConsoleChat(const char* name, int colorOn, int r, int g, int b, const cha
  * car). (city, model) is the pair the wire carries; the model must be one this
  * machine can hold. Returns 1 if the car on the road changed. */
 int MpChangeCar(int city, int model);
+/* mp 0.25: with cheats off, may a pause pick still go on the road NOW? Yes between
+ * rounds (WAITING / ENDED) and while we sit out (waiting or benched), never in the
+ * countdown or while playing a live round; never in a role mode (Cops n Robbers
+ * keeps saving role picks for the countdown). */
+int MpCarSwapNowOk(void);
+/* jer_session.h: the session query (sandbox asks). mp_cars.c. */
+int MpOnSessState(void* userdata, void* args);
+int MpOnSessSpawnSlot(void* userdata, void* args);
+/* mp 0.25: once a frame in a session; a new level gets the last picked car back. */
+void MpCarMemoryTick(void);
+void MpCarMemoryLevelStart(void);	/* MpOnGameStart: re-arm the restore */
+
+/* mp 0.25 EXTRA ARENAS (Vegas MP 2 and 3, built by tools/make_vegas_arenas.py from
+ * the player's own MISSIONS.BLK). An arena past 1 exists only as loose mission
+ * files, so it is offered, voted and launched only when they are there. */
+int  MpArenaCount(int city);			/* how many arenas the city can have (2, Vegas 4) */
+int  MpArenaInstalled(int city, int arena);	/* this machine has the files (arena 0/1: always) */
+int  MpArenaLocalBits(void);			/* MP_HELLO_ARENA_* for our HELLO */
+int  MpArenaEveryoneHas(int city, int arena);	/* host: this machine and every player */
+const char* MpArenaTitle(int city, int arena);	/* "MP 2 (cut map)" etc., for menus */
 /* Outside Take a Ride a pause pick is saved, not applied (mp_cars.c). */
 void MpCarPickerSetRole(int slot);	/* the role the pause picker chooses for; -1 = current */
 int  MpCarPickerRole(void);		/* that role's slot, or -1 in a mode without roles */
@@ -716,7 +748,12 @@ int MpSetSessionGamemode(int gamemode);
  * minutes, clamped to MP_MARK_MINUTES_MIN..MAX. Like the mode: only before the match
  * runs, never saved. Returns the minutes now in force. */
 int MpSetSessionModeMinutes(int minutes);
-int MpSessionModeMinutes(void);		/* the minutes in force (default MP_MARK_MINUTES_DEFAULT) */
+int MpSessionModeMinutes(void);		/* the time in force, rounded up to minutes */
+
+/* mp 0.25: the same in SECONDS, per game mode. The host's choice is saved per mode
+ * ([mp] round_seconds_<mode>) and is the default the next time that mode is hosted. */
+int MpSetSessionModeSeconds(int seconds);
+int MpSessionModeSeconds(void);
 
 /* The city name for a row of SOMEONE ELSE'S server: the engine's name, or "-"
  * when the engine has no row for that city. Not MpCarCityName, which says "the
@@ -784,6 +821,9 @@ void MpSetMapShape(int mpLevel, int arena);	/* the session's map: 0 = the full c
 /* The host's session rules, MP_RULES_PACK'd, as they should be published right
  * now. mp_net.c's beacon is the third carrier of this byte (see mp_proto.h). */
 uint32_t MpRulesForPeer(void);
+/* mp 0.25: the pause menu's cheats are usable now (no session, or the host's
+ * Allow cheats rule; the mode default until the rules are known). */
+int MpCheatsAllowed(void);
 /* The rules as ADVERTISED (beacon + master): MpRulesForPeer plus the browser flags
  * (MP_ADV_*). Never used for what the session enforces. */
 uint32_t MpAdvertRules(void);
@@ -828,6 +868,7 @@ int MpOnFrontendEntered(void* userdata, void* args);
 int MpOnFrontendIdle(void* userdata, void* args);
 int MpOnFrontendDraw(void* userdata, void* args);
 int MpOnPauseMenu(void* userdata, void* args);
+int MpOnDeathHeld(void* userdata, void* args);	/* JER_EVENT_GET_DEATH_HELD (mp_spawn.c) */
 int MpOnGameQuit(void* userdata, void* args);
 int MpOnCarDrawColor(void* userdata, void* args);
 int MpOnCarEngine(void* userdata, void* args);

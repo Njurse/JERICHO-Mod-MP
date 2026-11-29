@@ -214,12 +214,25 @@ class ServerAPI:
         """Set the map shape for new joiners: 'city' (full city) or 'mp'."""
         return self._s.set_map_mode(mode)
 
+    def arena_ok(self, city, arena):
+        """True when every player can load this multiplayer map: MP 0/1 always,
+        Vegas MP 2/3 only when everyone has the mission files (mp 0.25)."""
+        return self._s.arena_ok(city, arena)
+
     def set_arena(self, arena):
-        """Which of the city's two multiplayer maps (0/1) new joiners load (the
+        """Which of the city's multiplayer maps (0/1; Vegas also 2/3) new joiners load (the
         game's -mp 0 / -mp 1). The welcome and start carry it and the discovery
         listing is refreshed. Players already in a level stay on the old map until
         they rejoin. Returns the new arena."""
         return self._s.set_arena(arena)
+
+    def end_round(self):
+        """End the current timed round now (admin override). True if ended."""
+        return self._s.end_round()
+
+    def restart_round(self):
+        """Restart the current round now (admin override). True on restart."""
+        return self._s.restart_round()
 
     def save_config(self, *keys):
         """Write these config keys back to dediserver.json (atomic, other keys kept)."""

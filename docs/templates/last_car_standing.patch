@@ -1,0 +1,714 @@
+diff --git a/mp_cmd.c b/mp_cmd.c
+index 6616a22..9941bc3 100755
+--- a/mp_cmd.c
++++ b/mp_cmd.c
+@@ -244,6 +244,11 @@ int MpCmdParseMode(const char* args, int* outMode, int* outSeconds)
+ 		else if (MpCmdEq(norm, "copsnrobbers") || MpCmdEq(norm, "copsandrobbers") || MpCmdEq(norm, "cops") ||
+ 			MpCmdEq(norm, "copsrobbers") || MpCmdEq(norm, "cnr") || MpCmdEq(norm, "robbers"))
+ 			gid = MP_GAMEMODE_COPSROBBERS;
++		else if (MpCmdEq(norm, "lastcarstanding") || MpCmdEq(norm, "lastcar") || MpCmdEq(norm, "lcs") ||
++			MpCmdEq(norm, "derby"))
++			gid = MP_GAMEMODE_LASTCAR;	/* TEMPLATE A: !mode derby */
++		else if (MpCmdEq(norm, "hardcorecruise") || MpCmdEq(norm, "hardcore") || MpCmdEq(norm, "hc"))
++			gid = MP_GAMEMODE_HARDCORE;	/* TEMPLATE B: !mode hardcore */
+ 	}
+ 
+ 	if (!MpModeIsSelectable(gid))
+diff --git a/mp_config.c b/mp_config.c
+index 2adb67d..9623ff0 100755
+--- a/mp_config.c
++++ b/mp_config.c
+@@ -36,6 +36,8 @@ static const char* MpConfigModeKey(int gamemode)
+ 	case MP_GAMEMODE_FOXHOUNDS:	return "foxhounds";
+ 	case MP_GAMEMODE_BOMBTAG:	return "bombtag";
+ 	case MP_GAMEMODE_COPSROBBERS:	return "copsrobbers";
++	case MP_GAMEMODE_LASTCAR:	return "lastcar";	/* TEMPLATE A: [mp] round_seconds_lastcar */
++	case MP_GAMEMODE_HARDCORE:	return "hardcore";	/* TEMPLATE B */
+ 	default:
+ 		snprintf(num, sizeof(num), "%d", gamemode);
+ 		return num;
+diff --git a/mp_lobby.c b/mp_lobby.c
+index a67557e..8a6bc5b 100755
+--- a/mp_lobby.c
++++ b/mp_lobby.c
+@@ -2326,7 +2326,7 @@ static void MpListenHelp(int pid, int connIndex, const char* args, int isHost)
+ 	if (strcmp(word, "map") == 0 || strcmp(word, "changemap") == 0)
+ 		MpHostReply(pid, connIndex, "!map <city> [mp [0-3]] | !map mp [0-3] -- force map switch (host)");
+ 	else if (strcmp(word, "mode") == 0 || strcmp(word, "gamemode") == 0)
+-		MpHostReply(pid, connIndex, "!mode [0-3|ride|fox|bomb|cnr] [minutes] -- show or switch mode (host)");
++		MpHostReply(pid, connIndex, "!mode [0-5|ride|fox|bomb|cnr|derby|hardcore] [minutes] -- show or switch mode (host)");
+ 	else if (strcmp(word, "endvote") == 0 || strcmp(word, "cancelvote") == 0)
+ 		MpHostReply(pid, connIndex, "!endvote -- cancel the active map vote (host)");
+ 	else if (strcmp(word, "endround") == 0 || strcmp(word, "skipround") == 0 || strcmp(word, "skip") == 0)
+@@ -2430,7 +2430,7 @@ static void MpListenCommand(int pid, int connIndex, const char* text)
+ 		}
+ 		if (!MpCmdParseMode(cmd.args, &mode, &sec))
+ 		{
+-			MpHostReply(pid, connIndex, "usage: !mode <0-3|ride|fox|bomb|cnr> [minutes]");
++			MpHostReply(pid, connIndex, "usage: !mode <0-5|ride|fox|bomb|cnr|derby|hardcore> [minutes]");
+ 			break;
+ 		}
+ 		{
+diff --git a/mp_mark.c b/mp_mark.c
+index 3bf4cd6..942b6b7 100755
+--- a/mp_mark.c
++++ b/mp_mark.c
+@@ -175,7 +175,9 @@ void MpMarkResetSeconds(int mode, int seconds)
+ 
+ static int MpMarkOneClock(void)
+ {
+-	return gMark.timer == MP_MODE_TIMER_SHARED || gMark.timer == MP_MODE_TIMER_GETAWAY;
++	/* TEMPLATE A: Last Car Standing's time limit is the one round clock */
++	return gMark.timer == MP_MODE_TIMER_SHARED || gMark.timer == MP_MODE_TIMER_GETAWAY ||
++		gMark.timer == MP_MODE_TIMER_ELIMINATION;
+ }
+ 
+ /* Cops n Robbers: who drives the getaway next. The first is random (kept if a
+@@ -265,6 +267,8 @@ static void MpMarkBegin(unsigned rnd)
+ 		gMark.lastCop = -1;
+ 		gMark.lastCopMs = 0;
+ 	}
++	else if (gMark.timer == MP_MODE_TIMER_ELIMINATION)
++		gMark.marked = -1;	/* TEMPLATE A: nobody is marked, so nothing can be tagged */
+ 	else
+ 		gMark.marked = MpMarkPick(rnd);
+ 
+@@ -493,6 +497,18 @@ int MpMarkTick(int ms, unsigned rnd)
+ 		return MP_MARK_EV_BEGIN;
+ 
+ 	case MP_MARK_PHASE_LIVE:
++		/* TEMPLATE A, Last Car Standing: THE RULE. A player leaves the round by
++		 * being benched OUT (a wreck with MP_MODE_RESPAWN_NONE: MpMarkOut) or by
++		 * leaving the session (MpMarkSync). Either way they stop counting as "in",
++		 * and the next tick looks: one car left is the winner. It must come BEFORE
++		 * the generic "fewer than two = void" check just below, which every other
++		 * mode wants and this one would otherwise hit first. */
++		if (gMark.timer == MP_MODE_TIMER_ELIMINATION && MpMarkCountIn() == 1)
++		{
++			MpMarkEnd(MpMarkPick(0), MP_MARK_END_LASTCAR);	/* Pick(0): the only one in */
++			return MP_MARK_EV_END;
++		}
++
+ 		if (MpMarkCountIn() < 2)
+ 		{
+ 			/* nobody left to play against: no winner. Not the clock, so no
+@@ -526,7 +542,9 @@ int MpMarkTick(int ms, unsigned rnd)
+ 			{
+ 				gMark.sharedMs = 0;
+ 				/* Car Bomb Tag: the holder (still `marked`) loses.
+-				 * Cops n Robbers: the getaway lasted the clock and wins. */
++				 * Cops n Robbers: the getaway lasted the clock and wins.
++				 * TEMPLATE A, Last Car Standing: time ran out with two or
++				 * more still in: a draw (winner -1, no code needed). */
+ 				MpMarkEnd(gMark.timer == MP_MODE_TIMER_GETAWAY ? gMark.marked : -1, MP_MARK_END_CLOCK);
+ 				return MP_MARK_EV_END;
+ 			}
+diff --git a/mp_mark_present.c b/mp_mark_present.c
+index 99455d6..c7d8f34 100755
+--- a/mp_mark_present.c
++++ b/mp_mark_present.c
+@@ -588,11 +588,48 @@ int MpRoundHoldsCar(void)
+ 	return ph == MP_MARK_PHASE_COUNTDOWN || ph == MP_MARK_PHASE_ENDED;
+ }
+ 
++/* TEMPLATE A (Last Car Standing): "X is out!" is not a message on the wire. The
++ * snapshot only says who is benched OUT right now; each machine remembers what
++ * it saw last time and announces the difference. That is the general pattern for
++ * presentation: diff the state, never invent it. */
++static int gMpElimSeenOut[MP_MAX_PLAYERS];
++
++static void MpElimNotices(int me, int phase)
++{
++	char line[JER_NOTIFY_TEXT_MAX];
++	int id, left = 0;
++
++	if (phase != MP_MARK_PHASE_LIVE)
++	{
++		memset(gMpElimSeenOut, 0, sizeof(gMpElimSeenOut));
++		return;
++	}
++
++	for (id = 0; id < MP_MAX_PLAYERS; id++)
++		if (MpMarkInRound(id))
++			left++;
++
++	for (id = 0; id < MP_MAX_PLAYERS; id++)
++	{
++		int out = MpMarkBench(id) == MP_MARK_ENTRY_F_OUT;
++
++		/* our own wreck already said "You're out" (mp_spawn.c) */
++		if (out && !gMpElimSeenOut[id] && id != me && left > 1)
++		{
++			snprintf(line, sizeof(line), "%s is out! %d cars left", MpMarkName(id), left);
++			jer_notify(line, 3, 3);
++		}
++
++		gMpElimSeenOut[id] = out;
++	}
++}
++
+ static void MpMarkNotices(int me, int since)
+ {
+ 	int seq = (int)MpMarkSeq(), phase = MpMarkPhase(), marked = MpMarkMarked();
+ 	int bomb = MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_SHARED;
+ 	int cnr = MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_GETAWAY;
++	int elim = MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_ELIMINATION;	/* TEMPLATE A */
+ 	int go = gMpMarkShownPhase == MP_MARK_PHASE_COUNTDOWN;	/* LIVE straight out of the 3-2-1 */
+ 	char line[JER_NOTIFY_TEXT_MAX];
+ 
+@@ -604,6 +641,9 @@ static void MpMarkNotices(int me, int since)
+ 	 * MpMarkDrawOverlay (Print321Go); only GET READY is a golden notice. */
+ 	gMp321Count = 0;
+ 
++	if (elim)
++		MpElimNotices(me, phase);	/* TEMPLATE A */
++
+ 	if (phase == MP_MARK_PHASE_COUNTDOWN)
+ 	{
+ 		int left = MpMarkCountdownMs(since);
+@@ -690,6 +730,16 @@ static void MpMarkNotices(int me, int since)
+ 			else
+ 				snprintf(line, sizeof(line), "Round over");
+ 		}
++		else if (elim)
++		{
++			/* TEMPLATE A: the referee says why (MP_MARK_END_LASTCAR or the clock) */
++			if (why == MP_MARK_END_LASTCAR && MpMarkWinner() == me)
++				snprintf(line, sizeof(line), "Last car standing - you won!");
++			else if (why == MP_MARK_END_LASTCAR && MpMarkWinner() >= 0)
++				snprintf(line, sizeof(line), "%s is the last car standing!", MpMarkName(MpMarkWinner()));
++			else
++				snprintf(line, sizeof(line), "Time's up - it's a draw!");
++		}
+ 		else if (!bomb && MpMarkWinner() >= 0)
+ 		{
+ 			if (MpMarkWinner() == me)
+@@ -710,6 +760,9 @@ static void MpMarkNotices(int me, int since)
+ 		if (line[0] != '\0')
+ 			jer_notify(line, 4, 5);
+ 	}
++	/* TEMPLATE A: nobody is marked, so the line below never fires; say the goal at GO */
++	else if (phase == MP_MARK_PHASE_LIVE && elim && go)
++		jer_notify("Wreck them all! Last car standing wins", 4, 3);
+ 	/* the fox / the bomb changed hands (or a round went live) */
+ 	else if (phase == MP_MARK_PHASE_LIVE && seq != gMpMarkShownSeq && marked >= 0)
+ 	{
+@@ -1207,6 +1260,12 @@ void MpMarkPresentTick(void)
+ 		snprintf(text, sizeof(text), "%s %d:%02d", marked == myId ? "GETAWAY" : "COP",
+ 			(ms + 999) / 1000 / 60, (ms + 999) / 1000 % 60);
+ 	}
++	else if (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_ELIMINATION)
++	{
++		/* TEMPLATE A: the text clock (only shown while the digit HUD is off) */
++		ms = MpMarkClockMs(-1, since);
++		snprintf(text, sizeof(text), "TIME %d:%02d", (ms + 999) / 1000 / 60, (ms + 999) / 1000 % 60);
++	}
+ 	else if (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_SHARED)
+ 	{
+ 		ms = MpMarkClockMs(-1, since);
+@@ -1415,7 +1474,7 @@ static void MpFoxHudBuild(int phase, int marked, int myId, int since)
+ 
+ 	gMpFoxHud.kind = kind;
+ 	gMpFoxHud.on = (kind == MP_MODE_TIMER_PERSONAL || kind == MP_MODE_TIMER_SHARED ||
+-		kind == MP_MODE_TIMER_GETAWAY) &&
++		kind == MP_MODE_TIMER_GETAWAY || kind == MP_MODE_TIMER_ELIMINATION) &&	/* TEMPLATE A */
+ 		(live || phase == MP_MARK_PHASE_ENDED ||
+ 		 (phase == MP_MARK_PHASE_COUNTDOWN && !MpMarkCountdownIsFirst()));
+ 
+@@ -1473,6 +1532,23 @@ static void MpFoxHudBuild(int phase, int marked, int myId, int since)
+ 				snprintf(gMpFoxHud.titleText, sizeof(gMpFoxHud.titleText), "%s IS THE GETAWAY!",
+ 					name[0] != '\0' ? name : "?");
+ 		}
++
++		/* TEMPLATE A: no marked player to name, so the title over the clock is
++		 * the head count, read from the bench flags in the snapshot */
++		if (kind == MP_MODE_TIMER_ELIMINATION)
++		{
++			int k, left = 0;
++
++			for (k = 0; k < MP_MAX_PLAYERS; k++)
++				if (MpMarkInRound(k))
++					left++;
++
++			gMpFoxHud.title = live && left > 0;
++			if (gMpFoxHud.title)
++				snprintf(gMpFoxHud.titleText, sizeof(gMpFoxHud.titleText),
++					myId >= 0 && MpMarkBench(myId) == MP_MARK_ENTRY_F_OUT ? "OUT - %d CARS LEFT" : "%d CARS LEFT",
++					left);
++		}
+ 		return;
+ 	}
+ 
+diff --git a/mp_mode.c b/mp_mode.c
+index 8fedd7c..724f66e 100755
+--- a/mp_mode.c
++++ b/mp_mode.c
+@@ -111,6 +111,65 @@ static const MP_MODE_DESC kModes[] =
+ 		MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) |	/* respawnHold: nobody respawns at */
+ 			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN)	/* the end or into the count */
+ 	},
++	/* ---- TEMPLATE A: Last Car Standing ---------------------------------------
++	 * The worked example in docs/GAMEMODE_TEMPLATE.md. A demolition round: wreck
++	 * and you are out for the rest of it (spectating); the last car in wins. If
++	 * the time limit runs out first, it is a draw.
++	 *
++	 * Nobody is marked and nothing is tagged, so it uses none of the fox/bomb
++	 * machinery. The data below asks for three things the framework already has:
++	 * no respawn (RESPAWN_NONE benches a wrecked player), late joiners wait, and
++	 * the pre-game wait/countdown. The one new RULE (the last one in wins) is its
++	 * timer kind, MP_MODE_TIMER_ELIMINATION, in mp_mark.c + dedi/markref.py.
++	 *
++	 * Fields are positional, in MP_MODE_DESC order: read the two side by side. */
++	{
++		MP_GAMEMODE_LASTCAR,	/* id */
++		"Last Car Standing",	/* name: the Host page, browsers, !mode */
++		1,			/* selectable: 0 hides it from the Host page while you build it */
++
++		0,			/* teamCount: free for all */
++		{ { "", 0, 0, 0 } },	/* teams: none */
++		0,			/* teamColours */
++
++		MP_MODE_RESPAWN_NONE, 0,	/* THE LEVER: a wreck in a live round = out until
++					 * the next round (mp_spawn.c -> MpHostBenchOut) */
++		MP_MODE_LATEJOIN_SPECTATE,	/* a joiner after GO waits: no fresh car mid-fight */
++		2, 1, 5, 3,		/* pre-game: 2 players, cars picked, 5 s first, 3 s later */
++		1,			/* carChangeLocked: no swapping to a fresh car mid-round */
++		MP_MODE_CARPOOL_ALL,
++		MP_MODE_SPAWN_CLUSTER,	/* everyone starts close: the fight starts at GO */
++		0,			/* mapCycle */
++		MP_MODE_TIMER_ELIMINATION,	/* THE RULE: see mp_mark.c, search "TEMPLATE A" */
++		MP_MODE_MUSIC_PURSUIT,
++		0,			/* keepScore */
++		0, { { NULL, 0 } }, 0, 0,	/* no role cars */
++		MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) |	/* respawnHold: never LIVE, or a */
++			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN)	/* wreck would wait, not go out */
++	},
++	/* ---- TEMPLATE B: Hardcore Cruise ------------------------------------------
++	 * The smallest possible mode: Take a Ride with consequences. A wreck costs you
++	 * 5 seconds on the spot, and the car you picked is the car you keep. No timer
++	 * kind, so no referee, no rounds, no code: every answer comes from this row.
++	 * (Cheats are off too, for free: MpModeAllowsCheats is Take a Ride's alone.) */
++	{
++		MP_GAMEMODE_HARDCORE,	/* id */
++		"Hardcore Cruise",	/* name */
++		1,			/* selectable */
++
++		0, { { "", 0, 0, 0 } }, 0,	/* no teams */
++
++		MP_MODE_RESPAWN_DELAY, 150,	/* 150 frames = 5 s at 30 fps, "Respawn in N" */
++		MP_MODE_LATEJOIN_LIVE,	/* there are no rounds: join and drive */
++		0, 0, 0, 0,		/* pre-game: off (a TIMER_NONE mode ignores it anyway) */
++		1,			/* carChangeLocked: Vehicle Options refuses a new car */
++		MP_MODE_CARPOOL_ALL,
++		MP_MODE_SPAWN_SESSION,
++		0,			/* mapCycle */
++		MP_MODE_TIMER_NONE,	/* no referee */
++		MP_MODE_MUSIC_AUTO
++		/* the rest (keepScore, role cars, respawnHold) are 0: C fills them */
++	},
+ };
+ 
+ #define MP_MODE_ROWS	((int)(sizeof(kModes) / sizeof(kModes[0])))
+diff --git a/mp_mode.h b/mp_mode.h
+index ecfad5b..28c16e8 100755
+--- a/mp_mode.h
++++ b/mp_mode.h
+@@ -118,11 +118,16 @@ typedef enum
+ 	MP_MODE_TIMER_PERSONAL,		/* a clock per player, ticking only while that player
+ 					 * is marked; the first to 0:00 wins (Fox N Hounds) */
+ 	MP_MODE_TIMER_SHARED,		/* one clock; whoever is marked at 0:00 loses (Car Bomb Tag) */
+-	MP_MODE_TIMER_GETAWAY		/* one clock; the marked player is the getaway driver,
++	MP_MODE_TIMER_GETAWAY,		/* one clock; the marked player is the getaway driver,
+ 					 * chosen at the countdown (random first, then each
+ 					 * player in turn); no tags. 0:00 or an escape = the
+ 					 * getaway wins; the cops' damage meter full = busted
+ 					 * (Cops n Robbers, mp_mark.c) */
++	MP_MODE_TIMER_ELIMINATION	/* TEMPLATE A: one clock as a time limit and NOBODY
++					 * marked. Players leave the round (bench OUT, which
++					 * MP_MODE_RESPAWN_NONE already does on a wreck); the
++					 * last one in wins; 0:00 = a draw (Last Car Standing,
++					 * docs/GAMEMODE_TEMPLATE.md) */
+ } MP_MODE_TIMER;
+ 
+ /* The music a mode holds while its round is live. Same numbers as jer_music.h's
+diff --git a/mp_proto.h b/mp_proto.h
+index 37f3b72..3017056 100755
+--- a/mp_proto.h
++++ b/mp_proto.h
+@@ -315,6 +315,10 @@ enum
+ 	MP_GAMEMODE_BOMBTAG = 2,	/* v23: pass the bomb; its holder at 0:00 loses */
+ 	MP_GAMEMODE_COPSROBBERS = 3,	/* v23 (no bump): one getaway driver (JPMK `marked`), the rest
+ 					 * are player cops; scores ride JPRD MP_ROUND_ENTRY.score */
++	MP_GAMEMODE_LASTCAR = 4,	/* TEMPLATE A (docs/GAMEMODE_TEMPLATE.md): no respawn; a wreck
++					 * puts you out; the last car still in the round wins */
++	MP_GAMEMODE_HARDCORE = 5,	/* TEMPLATE B: Take a Ride with a 5 s respawn and no car
++					 * change. A descriptor row and nothing else */
+ 	MP_GAMEMODE_COUNT
+ };
+ 
+@@ -939,7 +943,10 @@ enum
+ 	MP_MARK_END_BUST = 2,		/* Cops n Robbers: the meter filled / the getaway wrecked */
+ 	MP_MARK_END_ESCAPE = 3,		/* Cops n Robbers: the getaway got clear of every cop */
+ 	MP_MARK_END_LEAVE = 4,		/* the getaway left (or went out) */
+-	MP_MARK_END_VOID = 5		/* fewer than two left in the round: nobody won */
++	MP_MARK_END_VOID = 5,		/* fewer than two left in the round: nobody won */
++	MP_MARK_END_LASTCAR = 6		/* TEMPLATE A: one car left in the round; it won. A new
++					 * value of the existing endReason byte: an older peer
++					 * shows its generic end line */
+ };
+ 
+ /* MP_MARK.flags (v24) */
+diff --git a/tools/mode_check/run_mode_check.py b/tools/mode_check/run_mode_check.py
+index f6e2a8b..f065005 100755
+--- a/tools/mode_check/run_mode_check.py
++++ b/tools/mode_check/run_mode_check.py
+@@ -37,8 +37,11 @@ def c_mode_names():
+     m = re.search(r"enum\s*\{([^}]*MP_GAMEMODE_TAKEADRIDE[^}]*)\}", proto)
+     if m:
+         n = 0
+-        for part in m.group(1).split(","):
+-            part = re.sub(r"/\*.*?\*/", "", part, flags=re.S).strip()
++        # strip the comments BEFORE splitting: a comment with a comma in it
++        # (MP_GAMEMODE_COPSROBBERS' has one) used to swallow the next enum value
++        body = re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S)
++        for part in body.split(","):
++            part = part.strip()
+             if not part:
+                 continue
+             if "=" in part:
+@@ -95,7 +98,7 @@ def mark_scripts():
+     """Referee scripts both twins run. Fixed ones for the rules, then seeded random
+     ones so an ordering slip in either twin shows up as a byte difference."""
+     import random
+-    fox, bomb, cnr = "1", "2", "3"
++    fox, bomb, cnr, lastcar = "1", "2", "3", "4"
+     everyone = " ".join(str(i) for i in range(16))
+     scripts = [
+         # The round start: two present but a car not picked -> no start; every car
+@@ -202,13 +205,18 @@ def mark_scripts():
+          "tick 5000 0", "out 4 0", "hit 1 4 20", "hit 1 6 20", "damage 1 3000 30000",
+          "sync 0 1 4 6 8", "hit 8 1 20", "tick 33 0", "out 1 0", "tick 10000 0", "tick 4000 0",
+          "escape", "tick 10000 0", "tick 4000 0", "sync 0 4 6 8", "tick 33 0"],
++        # TEMPLATE A, Last Car Standing: two wrecks -> the last car wins; a leaver
++        # with one left -> that one wins; the clock with two in -> a draw.
++        ["reset %s 1" % lastcar, "ready %s" % everyone, "sync 0 1 3 7", "tick 0 0", "tick 5000 0",
++         "contact 1 3", "out 3 0", "tick 33 0", "out 1 0", "tick 33 0", "tick 10000 0", "tick 4000 0",
++         "sync 0 1 3", "tick 33 0", "tick 61000 0", "tick 10000 0", "tick 4000 0", "sync 0 1", "tick 33 0"],
+         # Take a Ride: inert; and the minutes clamp.
+         ["reset 0 3", "sync 0 0 1 2", "tick 1000 0", "contact 0 1"],
+         ["reset %s 0" % fox, "reset %s 9" % bomb, "sync 0 3 4", "tick 1 0"],
+     ]
+     rng = random.Random(0x7A6)
+     for n in range(40):
+-        mode = rng.choice([fox, bomb, cnr])
++        mode = rng.choice([fox, bomb, cnr, lastcar])   # TEMPLATE A in the lockstep
+         steps = ["reset %s %d" % (mode, rng.randint(0, 6))]
+         ids = set()
+         ready = set(rng.sample(range(6), rng.randint(0, 6)))
+diff --git a/tools/mode_check/test_mp_mark.cpp b/tools/mode_check/test_mp_mark.cpp
+index 5d05871..286199a 100755
+--- a/tools/mode_check/test_mp_mark.cpp
++++ b/tools/mode_check/test_mp_mark.cpp
+@@ -288,6 +288,62 @@ static void CheckBombTag(void)
+ 	CHECK(MpMarkClockMs(-1, 999) == 0);
+ }
+ 
++/* TEMPLATE A (docs/GAMEMODE_TEMPLATE.md): Last Car Standing. Nobody is marked,
++ * bumps do nothing, a wreck (MpMarkOut) takes a player out, and the last one in
++ * wins; the clock running out first is a draw. Write the test for your rule
++ * first: it builds with the pure referee alone and runs in a second. */
++static void CheckLastCar(void)
++{
++	int three[] = { 1, 3, 7 };
++	int two[] = { 1, 3 };
++
++	MpMarkReset(MP_GAMEMODE_LASTCAR, 1);
++	AllReady();
++	Present(three, 3, 0);
++	CHECK(MpMarkTick(0, 0) == MP_MARK_EV_COUNTDOWN);	/* the framework's 5-4-3-2-1 */
++	CHECK(MpMarkOut(3, 0) == 0 && MpMarkInRound(3));	/* nobody goes out before GO */
++	CHECK(MpMarkTick(5 * 1000, 2) == MP_MARK_EV_BEGIN);	/* GO */
++	CHECK(MpMarkMarked() == -1);			/* nobody is marked... */
++	MpMarkTick(MP_MARK_TAG_COOLDOWN_MS, 0);
++	CHECK(MpMarkContact(1, 3) == 0);		/* ...so a bump is just a bump */
++	CHECK(MpMarkClockMs(-1, 0) == MIN_MS - MP_MARK_TAG_COOLDOWN_MS);	/* the time limit runs */
++
++	/* 3 wrecks: out, benched, not counted; the round goes on with two */
++	CHECK(MpMarkOut(3, 0) == 0);
++	CHECK(MpMarkBench(3) == MP_MARK_ENTRY_F_OUT && !MpMarkInRound(3));
++	CHECK(MpMarkTick(33, 0) == 0 && MpMarkPhase() == MP_MARK_PHASE_LIVE);
++	CHECK(MpMarkOut(3, 0) == 0);			/* already out: nothing */
++
++	/* 1 wrecks: 7 is the last car in, and wins on the next tick */
++	CHECK(MpMarkOut(1, 0) == 0);
++	CHECK(MpMarkTick(33, 0) == MP_MARK_EV_END);
++	CHECK(MpMarkPhase() == MP_MARK_PHASE_ENDED);
++	CHECK(MpMarkWinner() == 7 && MpMarkEndReason() == MP_MARK_END_LASTCAR);
++
++	/* the next round puts everyone back in (the countdown unbenches) */
++	CHECK(MpMarkTick(MP_MARK_INTERMISSION_MS, 0) == MP_MARK_EV_COUNTDOWN);
++	CHECK(MpMarkInRound(1) && MpMarkInRound(3) && MpMarkInRound(7));
++
++	/* time runs out with two still in: a draw */
++	MpMarkReset(MP_GAMEMODE_LASTCAR, 1);
++	AllReady();
++	Present(two, 2, 0);
++	MpMarkTick(0, 0);
++	CHECK(MpMarkTick(5 * 1000, 0) == MP_MARK_EV_BEGIN);
++	CHECK(MpMarkTick(MIN_MS, 0) == MP_MARK_EV_END);
++	CHECK(MpMarkWinner() == -1 && MpMarkEndReason() == MP_MARK_END_CLOCK);
++
++	/* a leaver counts like a wreck: the one left wins (not void, as in Fox / Bomb) */
++	MpMarkReset(MP_GAMEMODE_LASTCAR, 1);
++	AllReady();
++	Present(two, 2, 0);
++	MpMarkTick(0, 0);
++	MpMarkTick(5 * 1000, 0);
++	Present(two, 1, 0);				/* 3 leaves */
++	CHECK(MpMarkTick(33, 0) == MP_MARK_EV_END);
++	CHECK(MpMarkWinner() == 1 && MpMarkEndReason() == MP_MARK_END_LASTCAR);
++}
++
+ /* A client: the snapshot replaces the copy; refusals keep the last one. */
+ static void CheckApply(void)
+ {
+@@ -876,6 +932,7 @@ int main(int argc, char** argv)
+ 	CheckTakeARide();
+ 	CheckFoxAndHounds();
+ 	CheckBombTag();
++	CheckLastCar();	/* TEMPLATE A */
+ 	CheckApply();
+ 	CheckRoundStart();
+ 	CheckPreGame();
+diff --git a/tools/mode_check/test_mp_mode.cpp b/tools/mode_check/test_mp_mode.cpp
+index 31f5221..c97017f 100755
+--- a/tools/mode_check/test_mp_mode.cpp
++++ b/tools/mode_check/test_mp_mode.cpp
+@@ -61,7 +61,8 @@ static void CheckTakeARideDescriptor(void)
+  * an unknown id never hold it. */
+ static void CheckRespawnHold(void)
+ {
+-	static const int roundModes[] = { MP_GAMEMODE_FOXHOUNDS, MP_GAMEMODE_BOMBTAG, MP_GAMEMODE_COPSROBBERS };
++	static const int roundModes[] = { MP_GAMEMODE_FOXHOUNDS, MP_GAMEMODE_BOMBTAG, MP_GAMEMODE_COPSROBBERS,
++		MP_GAMEMODE_LASTCAR };
+ 	int i, ph;
+ 
+ 	for (ph = -1; ph <= MP_MARK_PHASE_LOBBY + 1; ph++)
+@@ -85,6 +86,29 @@ static void CheckRespawnHold(void)
+ 	}
+ }
+ 
++/* TEMPLATE (docs/GAMEMODE_TEMPLATE.md): each row answers the session's questions
++ * the way its comments say. A row is data, so this is the whole test for B. */
++static void CheckTemplateRows(void)
++{
++	/* A: Last Car Standing */
++	CHECK(MpModeTimerKind(MP_GAMEMODE_LASTCAR) == MP_MODE_TIMER_ELIMINATION);
++	CHECK(MpModeUsesTimer(MP_GAMEMODE_LASTCAR) == 1);
++	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_LASTCAR) == MP_MODE_RESPAWN_NONE);
++	CHECK(MpModeLateJoinPolicy(MP_GAMEMODE_LASTCAR) == MP_MODE_LATEJOIN_SPECTATE);
++	CHECK(MpModeCarChangeRefusal(MP_GAMEMODE_LASTCAR, 1) != NULL);	/* no fresh car mid-round */
++	CHECK(MpModeRespawnHeld(MP_GAMEMODE_LASTCAR, MP_MARK_PHASE_LIVE) == 0);	/* or nobody goes out */
++
++	/* B: Hardcore Cruise -- no referee, every answer from the row */
++	CHECK(MpModeUsesTimer(MP_GAMEMODE_HARDCORE) == 0);
++	CHECK(MpModeHasPreGame(MP_GAMEMODE_HARDCORE) == 0);
++	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_HARDCORE) == MP_MODE_RESPAWN_DELAY);
++	CHECK(MpModeRespawnDelayFrames(MP_GAMEMODE_HARDCORE) == 150);
++	CHECK(MpModeLateJoinPolicy(MP_GAMEMODE_HARDCORE) == MP_MODE_LATEJOIN_LIVE);
++	CHECK(MpModeCarChangeRefusal(MP_GAMEMODE_HARDCORE, 1) != NULL);
++	CHECK(MpModeAllowsCheats(MP_GAMEMODE_HARDCORE) == 0);
++	CHECK(MpModeMusic(MP_GAMEMODE_HARDCORE) == MP_MODE_MUSIC_AUTO);
++}
++
+ /* The proof-of-concept rows (v23): Fox N Hounds and Car Bomb Tag. Everything but
+  * the clock and the music is Take a Ride's answer. */
+ static void CheckMarkModes(void)
+@@ -142,7 +166,7 @@ static void CheckCopsRobbers(void)
+ {
+ 	const MP_MODE_DESC* d = MpModeFind(MP_GAMEMODE_COPSROBBERS);
+ 
+-	CHECK(MP_GAMEMODE_COPSROBBERS == 3 && MP_GAMEMODE_COUNT == 4);
++	CHECK(MP_GAMEMODE_COPSROBBERS == 3 && MP_GAMEMODE_COUNT == 6);	/* 6: + TEMPLATE A and B */
+ 	CHECK(d != NULL);
+ 	if (d == NULL)
+ 		return;
+@@ -251,7 +275,7 @@ static void CheckTable(void)
+ 	}
+ 
+ 	/* Every row in the table is selectable: Take a Ride and the v23 POC modes. */
+-	CHECK(MpModeCount() == 4);
++	CHECK(MpModeCount() == 6);	/* + TEMPLATE A and B */
+ 	for (i = 0; i < MpModeCount(); i++)
+ 		CHECK(MpModeAt(i)->selectable == 1);
+ }
+@@ -329,8 +353,10 @@ static void CheckLobby(void)
+ 	CHECK(MpModeNextSelectable(MP_GAMEMODE_TAKEADRIDE, 1) == MP_GAMEMODE_FOXHOUNDS);
+ 	CHECK(MpModeNextSelectable(MP_GAMEMODE_FOXHOUNDS, 1) == MP_GAMEMODE_BOMBTAG);
+ 	CHECK(MpModeNextSelectable(MP_GAMEMODE_BOMBTAG, 1) == MP_GAMEMODE_COPSROBBERS);
+-	CHECK(MpModeNextSelectable(MP_GAMEMODE_COPSROBBERS, 1) == MP_GAMEMODE_TAKEADRIDE);
+-	CHECK(MpModeNextSelectable(MP_GAMEMODE_TAKEADRIDE, -1) == MP_GAMEMODE_COPSROBBERS);
++	CHECK(MpModeNextSelectable(MP_GAMEMODE_COPSROBBERS, 1) == MP_GAMEMODE_LASTCAR);	/* TEMPLATE */
++	CHECK(MpModeNextSelectable(MP_GAMEMODE_LASTCAR, 1) == MP_GAMEMODE_HARDCORE);
++	CHECK(MpModeNextSelectable(MP_GAMEMODE_HARDCORE, 1) == MP_GAMEMODE_TAKEADRIDE);
++	CHECK(MpModeNextSelectable(MP_GAMEMODE_TAKEADRIDE, -1) == MP_GAMEMODE_HARDCORE);
+ 	CHECK(MpModeNextSelectable(MP_GAMEMODE_TAKEADRIDE, 0) == MP_GAMEMODE_TAKEADRIDE);
+ 	CHECK(MpModeNextSelectable(200, 1) == MP_GAMEMODE_TAKEADRIDE);	/* unknown -> a selectable one */
+ }
+@@ -341,6 +367,7 @@ int main(void)
+ 	CheckRespawnHold();
+ 	CheckTable();
+ 	CheckCopsRobbers();
++	CheckTemplateRows();	/* TEMPLATE A and B */
+ 	CheckAnswersAreToday(MP_GAMEMODE_TAKEADRIDE, "Take a Ride");
+ 
+ 	/* an id this build does not know: named "-", plays as Take a Ride (as before) */
+diff --git a/tools/mp_test.py b/tools/mp_test.py
+index 62d21b6..bf03e7e 100755
+--- a/tools/mp_test.py
++++ b/tools/mp_test.py
+@@ -60,32 +60,40 @@ ADV_PASSWORD = 0x100
+ ADV_DEDICATED = 0x200
+ 
+ 
+-GAMEMODE_NAMES = {0: "Take a Ride", 1: "Fox n Hounds", 2: "Car Bomb Tag", 3: "Cops n Robbers"}      # MP_GAMEMODE_* (mp_proto.h)
++GAMEMODE_NAMES = {0: "Take a Ride", 1: "Fox n Hounds", 2: "Car Bomb Tag", 3: "Cops n Robbers",
++                  4: "Last Car Standing", 5: "Hardcore Cruise"}     # 4, 5: TEMPLATE A, B      # MP_GAMEMODE_* (mp_proto.h)
+ GAMEMODE_FOXHOUNDS = 1        # mp_proto.h MP_GAMEMODE_FOXHOUNDS
+ GAMEMODE_BOMBTAG = 2          # mp_proto.h MP_GAMEMODE_BOMBTAG
+ GAMEMODE_COPSROBBERS = 3      # mp_proto.h MP_GAMEMODE_COPSROBBERS
++GAMEMODE_LASTCAR = 4          # mp_proto.h MP_GAMEMODE_LASTCAR (TEMPLATE A)
++GAMEMODE_HARDCORE = 5         # mp_proto.h MP_GAMEMODE_HARDCORE (TEMPLATE B)
+ # mp_mode.c kModes[].timer / .music for each id (MP_MODE_TIMER_*, MP_MODE_MUSIC_*);
+ # tools/mode_check checks this against the C table.
+ MODE_TIMER_NONE, MODE_TIMER_PERSONAL, MODE_TIMER_SHARED, MODE_TIMER_GETAWAY = 0, 1, 2, 3
++MODE_TIMER_ELIMINATION = 4    # TEMPLATE A
+ MODE_MUSIC_AUTO, MODE_MUSIC_CALM, MODE_MUSIC_PURSUIT = 0, 1, 2
+-GAMEMODE_TIMER = {0: MODE_TIMER_NONE, 1: MODE_TIMER_PERSONAL, 2: MODE_TIMER_SHARED, 3: MODE_TIMER_GETAWAY}
+-GAMEMODE_MUSIC = {0: MODE_MUSIC_AUTO, 1: MODE_MUSIC_PURSUIT, 2: MODE_MUSIC_PURSUIT, 3: MODE_MUSIC_PURSUIT}
++GAMEMODE_TIMER = {0: MODE_TIMER_NONE, 1: MODE_TIMER_PERSONAL, 2: MODE_TIMER_SHARED, 3: MODE_TIMER_GETAWAY,
++                  4: MODE_TIMER_ELIMINATION, 5: MODE_TIMER_NONE}
++GAMEMODE_MUSIC = {0: MODE_MUSIC_AUTO, 1: MODE_MUSIC_PURSUIT, 2: MODE_MUSIC_PURSUIT, 3: MODE_MUSIC_PURSUIT,
++                  4: MODE_MUSIC_PURSUIT, 5: MODE_MUSIC_AUTO}
+ # mp_mode.c kModes[].keepScore: 1 = scores run across rounds (MpModeKeepsScore)
+ GAMEMODE_KEEP_SCORE = {3: 1}
+ # mp_mode.c kModes[] pre-game: 0 = off (Take a Ride). Fox/Bomb wait for 2 players
+ # and a car each, then 5 s on a fresh map and 3 s on later rounds.
+-GAMEMODE_WAIT_MIN = {0: 0, 1: 2, 2: 2, 3: 2}
+-GAMEMODE_WAIT_CARS = {0: 0, 1: 1, 2: 1, 3: 1}
+-GAMEMODE_FIRST_COUNTDOWN = {0: 0, 1: 5, 2: 5, 3: 5}
+-GAMEMODE_ROUND_COUNTDOWN = {0: 0, 1: 3, 2: 3, 3: 3}
++GAMEMODE_WAIT_MIN = {0: 0, 1: 2, 2: 2, 3: 2, 4: 2, 5: 0}
++GAMEMODE_WAIT_CARS = {0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 0}
++GAMEMODE_FIRST_COUNTDOWN = {0: 0, 1: 5, 2: 5, 3: 5, 4: 5, 5: 0}
++GAMEMODE_ROUND_COUNTDOWN = {0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 0}
+ # 1 = a first-load or per-round count is set (MpModeWantsCountdown)
+-GAMEMODE_COUNTDOWN = {0: 0, 1: 1, 2: 1, 3: 1}
++GAMEMODE_COUNTDOWN = {0: 0, 1: 1, 2: 1, 3: 1, 4: 1, 5: 0}
+ # mp_mode.c kModes[].lateJoin (MP_MODE_LATEJOIN_*): v24 the round modes' late
+ # joiners wait for the next round; .respawn (MP_MODE_RESPAWN_*) is instant for all.
+ MODE_LATEJOIN_LIVE, MODE_LATEJOIN_SPECTATE = 0, 1
+ MODE_RESPAWN_INSTANT, MODE_RESPAWN_DELAY, MODE_RESPAWN_NONE = 0, 1, 2
+-GAMEMODE_LATEJOIN = {0: MODE_LATEJOIN_LIVE, 1: MODE_LATEJOIN_SPECTATE, 2: MODE_LATEJOIN_SPECTATE, 3: MODE_LATEJOIN_SPECTATE}
+-GAMEMODE_RESPAWN = {0: MODE_RESPAWN_INSTANT, 1: MODE_RESPAWN_INSTANT, 2: MODE_RESPAWN_INSTANT, 3: MODE_RESPAWN_INSTANT}
++GAMEMODE_LATEJOIN = {0: MODE_LATEJOIN_LIVE, 1: MODE_LATEJOIN_SPECTATE, 2: MODE_LATEJOIN_SPECTATE, 3: MODE_LATEJOIN_SPECTATE,
++                     4: MODE_LATEJOIN_SPECTATE, 5: MODE_LATEJOIN_LIVE}
++GAMEMODE_RESPAWN = {0: MODE_RESPAWN_INSTANT, 1: MODE_RESPAWN_INSTANT, 2: MODE_RESPAWN_INSTANT, 3: MODE_RESPAWN_INSTANT,
++                    4: MODE_RESPAWN_NONE, 5: MODE_RESPAWN_DELAY}
+ 
+ 
+ def mode_timer(gamemode):
+@@ -291,6 +299,7 @@ MARK_END_BUST = 2
+ MARK_END_ESCAPE = 3
+ MARK_END_LEAVE = 4
+ MARK_END_VOID = 5
++MARK_END_LASTCAR = 6                    # TEMPLATE A: the last car in won
+ MARK_F_DAMAGE = 0x01                    # mp_proto.h MP_MARK_F_DAMAGE (v24)
+ MARK_NONE = 0xFF                        # mp_proto.h MP_MARK_NONE
+ MARK_MINUTES_MIN = 1                    # mp_proto.h MP_MARK_MINUTES_*
+diff --git a/tools/servers/dediserver/dedi/core.py b/tools/servers/dediserver/dedi/core.py
+index 4994c0b..66df766 100755
+--- a/tools/servers/dediserver/dedi/core.py
++++ b/tools/servers/dediserver/dedi/core.py
+@@ -2168,7 +2168,9 @@ def parse_gamemode(value):
+ GAMEMODE_ALIASES = {"ride": 0, "free": 0, "freeroam": 0, "tar": 0,
+                     "fox": 1, "foxhounds": 1, "fnh": 1, "hounds": 1,
+                     "bomb": 2, "bombtag": 2, "cbt": 2, "tag": 2,
+-                    "cops": 3, "copsrobbers": 3, "cnr": 3, "robbers": 3}
++                    "cops": 3, "copsrobbers": 3, "cnr": 3, "robbers": 3,
++                    "lastcar": 4, "lcs": 4, "derby": 4,       # TEMPLATE A
++                    "hardcore": 5, "hc": 5}                   # TEMPLATE B
+ 
+ 
+ def gamemode_list():
+diff --git a/tools/servers/dediserver/dedi/markref.py b/tools/servers/dediserver/dedi/markref.py
+index 33c1f5f..55b6472 100755
+--- a/tools/servers/dediserver/dedi/markref.py
++++ b/tools/servers/dediserver/dedi/markref.py
+@@ -149,7 +149,8 @@ class MarkReferee:
+         return self.timer != m.MODE_TIMER_NONE
+ 
+     def _one_clock(self):
+-        return self.timer in (m.MODE_TIMER_SHARED, m.MODE_TIMER_GETAWAY)
++        # TEMPLATE A: Last Car Standing's time limit is the one round clock
++        return self.timer in (m.MODE_TIMER_SHARED, m.MODE_TIMER_GETAWAY, m.MODE_TIMER_ELIMINATION)
+ 
+     def _next_getaway(self, rnd):
+         """MpMarkNextGetaway: random first (kept across an aborted count), then in turn."""
+@@ -212,6 +213,8 @@ class MarkReferee:
+             self.dmg_acc = 0
+             self.last_cop = -1
+             self.last_cop_ms = 0
++        elif self.timer == m.MODE_TIMER_ELIMINATION:
++            self.marked = -1                    # TEMPLATE A: nobody is marked
+         else:
+             self.marked = self._pick(rnd)
+         self.cooldown_until = self.clock_ms + TAG_COOLDOWN_MS
+@@ -354,6 +357,10 @@ class MarkReferee:
+             self._begin(rnd)                        # GO
+             return EV_BEGIN
+         if self.phase == m.MARK_PHASE_LIVE:
++            # TEMPLATE A: one car left in the round wins (mp_mark.c MpMarkTick)
++            if self.timer == m.MODE_TIMER_ELIMINATION and len(self._in_round()) == 1:
++                self._end(self._in_round()[0], m.MARK_END_LASTCAR)
++                return EV_END
+             if len(self._in_round()) < 2:
+                 if self.timer != m.MODE_TIMER_GETAWAY:
+                     self.marked = -1                # not the clock: nobody stays marked
+diff --git a/tools/servers/dediserver/test_modes.py b/tools/servers/dediserver/test_modes.py
+index 7e6a5c9..c602a0c 100755
+--- a/tools/servers/dediserver/test_modes.py
++++ b/tools/servers/dediserver/test_modes.py
+@@ -37,9 +37,10 @@ def main():
+ 
+     check("DEFAULTS gamemode is 0", d.DEFAULTS.get("gamemode") == 0, d.DEFAULTS.get("gamemode"))
+     check("mode 0 is TAKE A RIDE", m.mode_name(0) == "Take a Ride")
+-    check("the modes are 0 TAKE A RIDE, 1 FOX N HOUNDS, 2 CAR BOMB TAG, 3 COPS N ROBBERS",
++    check("the modes are 0 TAKE A RIDE ... 3 COPS N ROBBERS, 4 LAST CAR STANDING, 5 HARDCORE CRUISE",
+           m.GAMEMODE_NAMES == {0: "Take a Ride", 1: "Fox n Hounds", 2: "Car Bomb Tag",
+-                               3: "Cops n Robbers"}, m.GAMEMODE_NAMES)
++                               3: "Cops n Robbers", 4: "Last Car Standing",
++                               5: "Hardcore Cruise"}, m.GAMEMODE_NAMES)
+     check("an unknown id is named '-'", m.mode_name(7) == "-")
+     check("no mode keys in DEFAULTS", not any(k.startswith("mode") or k.startswith("team") for k in d.DEFAULTS),
+           [k for k in d.DEFAULTS if k.startswith(("mode", "team"))])
+diff --git a/tools/servers/proto_check.py b/tools/servers/proto_check.py
+index e5b776b..e8f275a 100755
+--- a/tools/servers/proto_check.py
++++ b/tools/servers/proto_check.py
+@@ -109,12 +109,15 @@ ENUMS = {
+     "MP_GAMEMODE_FOXHOUNDS": "GAMEMODE_FOXHOUNDS",
+     "MP_GAMEMODE_BOMBTAG": "GAMEMODE_BOMBTAG",
+     "MP_GAMEMODE_COPSROBBERS": "GAMEMODE_COPSROBBERS",
++    "MP_GAMEMODE_LASTCAR": "GAMEMODE_LASTCAR",
++    "MP_GAMEMODE_HARDCORE": "GAMEMODE_HARDCORE",
+     "MP_MARK_END_NONE": "MARK_END_NONE",
+     "MP_MARK_END_CLOCK": "MARK_END_CLOCK",
+     "MP_MARK_END_BUST": "MARK_END_BUST",
+     "MP_MARK_END_ESCAPE": "MARK_END_ESCAPE",
+     "MP_MARK_END_LEAVE": "MARK_END_LEAVE",
+     "MP_MARK_END_VOID": "MARK_END_VOID",
++    "MP_MARK_END_LASTCAR": "MARK_END_LASTCAR",
+ }
+ 
+ 

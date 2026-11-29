@@ -458,6 +458,7 @@ static int MpContactPush(MP_PLAYER* me, MP_PLAYER* pl, int localHalf, const char
 
 	memset(&h, 0, sizeof(h));
 	h.targetId = (uint8_t)pl->id;
+	h.flags = (uint8_t)(localHalf ? MP_HIT_F_PROBE : 0);	/* the probe: a push, not a tag */
 	h.impulse[0] = (int)ix;
 	h.impulse[1] = (int)iy;
 	h.impulse[2] = (int)iz;
@@ -486,8 +487,12 @@ static int MpContactPush(MP_PLAYER* me, MP_PLAYER* pl, int localHalf, const char
 	pl->lastHitFrame = gMp.frame;
 
 	/* a timer mode: the host's own contact is a tag report, taken as seen; its
-	 * push (whole units/frame) is a Cops n Robbers hit's strength */
-	MpMarkHostReport(me->id, pl->id, 0, (int)push);
+	 * push (whole units/frame) is a Cops n Robbers hit's strength. ONLY the
+	 * engine's collision counts (mp 0.25): the probe (localHalf) is a centre
+	 * distance test that fired on near misses, which made tags and bomb passes
+	 * happen without the cars touching. It still pushes. */
+	if (!localHalf)
+		MpMarkHostReport(me->id, pl->id, 0, (int)push);
 
 	if (MpIsHost())
 	{
@@ -743,7 +748,9 @@ void MpHandleHit(int connIndex, const unsigned char* p, int len)
 		/* the push back out of the impulse (normal * push << 12): a hit's strength */
 		double ix = h.impulse[0], iy = h.impulse[1], iz = h.impulse[2];
 
-		MpMarkHostReport(from, (int)h.targetId, 1, (int)(sqrt(ix * ix + iy * iy + iz * iz) / MP_FIXEDH));
+		/* a probe-made report is a push only (MP_HIT_F_PROBE): no tag from it */
+		if (!(h.flags & MP_HIT_F_PROBE))
+			MpMarkHostReport(from, (int)h.targetId, 1, (int)(sqrt(ix * ix + iy * iy + iz * iz) / MP_FIXEDH));
 	}
 
 	if (me != NULL && h.targetId == me->id && me->carId >= 0 && me->carId < MAX_CARS)
@@ -1337,10 +1344,29 @@ void MpPlayClear(int id)
 		memset(&gMpPlay[id], 0, sizeof(gMpPlay[id]));
 }
 
+static unsigned char gMpPlayerSiren[MP_MAX_PLAYERS];
+
+int MpPlayerSirenOn(int playerId)
+{
+	MP_PLAYER* pl;
+
+	if (playerId < 0 || playerId >= MP_MAX_PLAYERS)
+		return 0;
+
+	pl = MpGetPlayer(playerId);
+
+	if (pl == NULL || !pl->active || pl->isLocal || pl->onFoot ||
+	    pl->carId < 0 || pl->carId >= MAX_CARS)
+		return 0;
+
+	return gMpPlayerSiren[playerId] ? 1 : 0;
+}
+
 void MpPlayResetAll(void)
 {
 	memset(gMpPlay, 0, sizeof(gMpPlay));
 	memset(gMpSelfPose, 0, sizeof(gMpSelfPose));
+	memset(gMpPlayerSiren, 0, sizeof(gMpPlayerSiren));
 }
 
 void MpRecordSelfPose(void)
@@ -1623,6 +1649,11 @@ void MpApplyRemoteCarPoses(void)
 		}
 
 		MpPlayWriteBody(cp, x, y, z, heading, orient, vel, angVel);
+
+		/* Apply owner's synced siren state so the remote car lights up every
+		 * sim frame on its interpolated pose. */
+		if (gMpPlayerSiren[pl->id] && CarHasSiren(cp->ap.model) != 0)
+			AddCopCarLight(cp);
 
 		/* Remember the pose the sender is actually looking at: a contact report
 		 * names this frame, and MpContactPush sends this position with it. */
@@ -2120,8 +2151,8 @@ void MpSendOwnCarState(void)
 		 * via MP_TRAFFIC_SIREN; player cars need the same so a remote copy draws
 		 * the light and plays the sound. The engine only auto-draws for PURSUER_AI
 		 * / roadblock / cutscene, so we must tell the peers explicitly.
-		 * TODO: replace dying<75 with the real player "siren is on" condition. */
-		if (CarHasSiren(cp->ap.model) && cp->ai.p.dying < 75)
+		 * player[0].horn.on is the player's own siren toggle (handling.c:1289). */
+		if (CarHasSiren(cp->ap.model) && player[0].horn.on != 0 && cp->ai.p.dying < 75)
 			e.flags |= MP_CARSTATE_SIREN;
 	}
 
@@ -2345,6 +2376,7 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 			pl->carId = -1;
 			pl->car = -1;
 			pl->onFoot = 1;
+			gMpPlayerSiren[pl->id] = 0;
 
 			/* A joiner that arrived after the get-out has no local body for
 			 * the car they left; the NO_CAR row names it. A machine that was
@@ -2528,6 +2560,7 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 		if (MpRemoteTargetsLocalCar(pl->carId, "carstate", pl->id))
 		{
 			pl->carId = -1;	/* that row's car is not ours to drive from the wire */
+			gMpPlayerSiren[pl->id] = 0;
 			MpPlayClear(pl->id);
 			continue;
 		}
@@ -2578,6 +2611,8 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 			}
 		}
 
+		MpRemoteCarCheck(pl);
+
 		/* OWNER-AUTHORITATIVE: this car belongs to another machine, so its owner is
 		 * the truth. Adopt the WHOLE body every snapshot -- no easing, no tolerance.
 		 * A contact is a separate message (MP_HIT: the owner of the MOVING car
@@ -2622,11 +2657,9 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 			cp->controlType = CONTROL_TYPE_PLAYER;
 		}
 
-		/* Apply owner's siren state so the remote car lights up. The engine
-		 * only draws the bar for PURSUER_AI / roadblock / cutscene, so we
-		 * force the same call the traffic mirror uses. */
-		if (e.flags & MP_CARSTATE_SIREN)
-			AddCopCarLight(cp);
+		/* Record owner's siren/lightbar state; MpApplyRemoteCarPoses draws
+		 * AddCopCarLight once per sim frame and MpCnrSirenTick plays the sound. */
+		gMpPlayerSiren[pl->id] = (e.flags & MP_CARSTATE_SIREN) ? 1 : 0;
 
 		/* Owner-authoritative wheel appearance: a hubcap knocked off on their
 		 * machine is missing here too. Only write on a change, so the per-frame

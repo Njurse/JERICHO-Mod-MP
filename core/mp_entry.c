@@ -27,6 +27,7 @@
 #include "jer_carexplode.h"	/* request bank 54 at entry; wreck is driven from the session */
 #include "jer_carglow.h"	/* JER_EVENT_DRAW_WORLD: the fox / bomb-car glow */
 #include "jer_carquery.h"	/* JER_CARQ_ROLES / _ROLEPICK: mp answers the join car select */
+#include "jer_session.h"	/* JER_SESSQ_*: mp answers the session query (sandbox) */
 #include "jer_sound.h"		/* jer_sound_request_menu_bank: the join/leave sounds */
 
 #include "driver2.h"
@@ -257,7 +258,9 @@ JER_MODULE_ENTRY(jer_module_mp_entry)(JERICHO_CONTEXT* ctx)
 	ctx->jer_register_hook(ctx, JER_EVENT_DRAW_OVERLAY, MpOnDrawOverlay, NULL, 10);
 	ctx->jer_register_hook(ctx, JER_EVENT_DRAW_WORLD, jer_carglow_on_draw_world, NULL, 0);
 	ctx->jer_register_hook(ctx, JER_EVENT_CAR_DRAW_COLOR, MpOnCarDrawColor, NULL, 0);
-	ctx->jer_register_hook(ctx, JER_CARQ_ROLES, MpOnCarqRoles, NULL, 0);	/* role cars: the join car select asks */
+	ctx->jer_register_hook(ctx, JER_CARQ_ROLES, MpOnCarqRoles, NULL, 0);
+	ctx->jer_register_hook(ctx, JER_SESSQ_STATE, MpOnSessState, NULL, 0);	/* jer_session.h: sandbox asks */
+	ctx->jer_register_hook(ctx, JER_SESSQ_SPAWN_SLOT, MpOnSessSpawnSlot, NULL, 0);	/* role cars: the join car select asks */
 	ctx->jer_register_hook(ctx, JER_CARQ_ROLEPICK, MpOnCarqRolePick, NULL, 0);
 	/* Local Super Turbo. Runs for every car ProcessCarPad steps; the handler
 	 * itself ignores anything that is not this machine's seat. */
@@ -291,6 +294,8 @@ JER_MODULE_ENTRY(jer_module_mp_entry)(JERICHO_CONTEXT* ctx)
 	ctx->jer_register_hook(ctx, JER_EVENT_FRONTEND_ENTERED, MpOnFrontendEntered, NULL, 0);
 	ctx->jer_register_hook(ctx, JER_EVENT_FRONTEND_DRAW, MpOnFrontendDraw, NULL, 0);
 	ctx->jer_register_hook(ctx, JER_EVENT_PAUSE_MENU, MpOnPauseMenu, NULL, 0);
+	/* a refused death left wrecked on purpose is not counted again (mp_spawn.c) */
+	ctx->jer_register_hook(ctx, JER_EVENT_GET_DEATH_HELD, MpOnDeathHeld, NULL, 0);
 
 	/* A player's own character, in their own colour -- as a DEFAULT. Priority
 	 * -1000 makes us run FIRST among the ped-palette consumers, so mp selects a

@@ -9,12 +9,13 @@
  * Shared session state and helpers are declared in mp_session_int.h.
  */
 #include "mp_session_int.h"
+#include "mp_cmd.h"
 
 /* ------------------------------------------------------------------ */
 /* LISTEN-HOST VOTE AND MAP ROTATION (0.24.0)                          */
 /* ------------------------------------------------------------------ */
 /* A game host runs the dedicated server's !vote (dedi/builtin/vote.py: the same
- * grammar, one yes per player, passes at more than half, 30 s, 60 s cooldown)
+ * grammar, one yes per player, passes at more than half, 30 s, 15 s cooldown)
  * and its map rotation (dedi/builtin/rotation.py). Settings: JERICHO/CONFIG/mp.ini
  * [mp] rounds_per_map (default 0 = off) -- read here with its default in code and
  * never written, so mp.ini is not changed by this feature.
@@ -31,10 +32,10 @@
  * every city's multiplayer maps, areas within a city first, then the next city:
  * the dedicated server's default_rotation(). */
 #define MP_LVOTE_MS		30000
-#define MP_LVOTE_COOLDOWN_MS	60000
+#define MP_LVOTE_COOLDOWN_MS	15000
 #define MP_ROTATE_DELAY_MS	4000	/* after the round's end: let the result show */
 #define MP_ROT_CITIES		4
-#define MP_ROT_ARENAS		2
+#define MP_ROT_ARENAS_MAX	4	/* mp 0.25: Vegas has 4 (MpArenaCount); the rest 2 */
 
 typedef struct
 {
@@ -65,7 +66,9 @@ static struct
 	unsigned long atMs;	/* a delayed switch (rotation) */
 	int lastRound, rounds;	/* round counting for the rotation */
 	int levelCity, levelShape, levelArena;
-} gMpRelaunch = { 0, { 0, 1, 0, -1 }, 0, -1, 0, -1, -1, -1 };
+	int mode;		/* -1 = keep gMp.gamemode; >= 0 = switch mode on relaunch */
+	int modeSeconds;	/* -1 = keep mode time; > 0 = override round seconds on relaunch */
+} gMpRelaunch = { 0, { 0, 1, 0, -1 }, 0, -1, 0, -1, -1, -1, -1, -1 };
 
 static const char* const gMpRotCity[MP_ROT_CITIES] = { "CHICAGO", "HAVANA", "VEGAS", "RIO" };
 
@@ -128,6 +131,8 @@ static int MpLVoteNeeded(void);
 static void MpLVoteTally(char* out, int max);
 static void MpListenVote(int pid, const char* args);
 static void MpKickPlayerFlags(int playerId, int flags);
+static void MpKickPlayerReason(int playerId, const char* reason);
+
 static void MpListenSwitch(const MP_ROT_STOP* to, const char* why);
 static int MpChatIsCommand(const char* t);
 static void MpRejoinQuietArm(void);
@@ -944,8 +949,10 @@ void MpHandleRoster(const unsigned char* p, int len)
  * to drift. */
 static uint32_t MpRulesFromConfig(void)
 {
-	return MP_RULES_PACK(gMp.config.cops, gMp.config.invuln, gMp.config.copDifficulty,
-		gMp.config.immune);
+	int gm = (gMp.gamemode >= 0 && gMp.gamemode < MP_GAMEMODE_COUNT) ? gMp.gamemode : 0;
+
+	return MP_RULES_WITH_CHEATS(MP_RULES_PACK(gMp.config.cops, gMp.config.invuln,
+		gMp.config.copDifficulty, gMp.config.immune), gMp.config.allowCheats[gm]);
 }
 
 /* What the HOST should publish right now: the rules the running session was
@@ -959,9 +966,24 @@ static uint32_t MpRulesFromConfig(void)
 uint32_t MpRulesForPeer(void)
 {
 	if (gMp.ruleSet)
-		return MP_RULES_PACK(gMp.ruleCops, gMp.ruleInvuln, gMp.ruleDiff, gMp.ruleImmune);
+		return MP_RULES_WITH_CHEATS(MP_RULES_PACK(gMp.ruleCops, gMp.ruleInvuln, gMp.ruleDiff,
+			gMp.ruleImmune), gMp.ruleCheats);
 
 	return MpRulesFromConfig();
+}
+
+/* mp 0.25: may the pause menu's cheats be used right now? Always outside a
+ * session (single player is the player's own business); in one, the host's Allow
+ * cheats rule once it is known, the mode's default until then. */
+int MpCheatsAllowed(void)
+{
+	if (!gMp.running)
+		return 1;
+
+	if (gMp.ruleSet)
+		return gMp.ruleCheats;
+
+	return MpModeAllowsCheats(gMp.gamemode);
 }
 
 uint32_t MpAdvertRules(void)
@@ -982,6 +1004,9 @@ static void MpRulesAdopt(uint32_t packed, const char* how)
 	int invuln = MP_RULES_INVULN(packed);
 	int diff = MP_RULES_DIFF(packed);
 	int immune = MP_RULES_IMMUNE(packed);
+	/* an older host never sends the cheats rule: the mode's own default stands */
+	int cheats = MP_RULES_CHEATS_SET(packed) ? MP_RULES_CHEATS(packed)
+		: MpModeAllowsCheats(gMp.gamemode);
 
 	if (diff > MP_COP_DIFF_MAX)
 		diff = MP_COP_DIFF_MAX;
@@ -990,12 +1015,14 @@ static void MpRulesAdopt(uint32_t packed, const char* how)
 	gMp.ruleInvuln = invuln;
 	gMp.ruleImmune = immune;
 	gMp.ruleDiff = diff;
+	gMp.ruleCheats = cheats;
 	gMp.ruleSet = 1;
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx,
-			"[mp] session rules from %s: cops=%s cop difficulty=%d immune=%s invulnerable=%s\n",
-			how, cops ? "on" : "off", diff, immune ? "on" : "off", invuln ? "on" : "off");
+			"[mp] session rules from %s: cops=%s cop difficulty=%d immune=%s invulnerable=%s cheats=%s\n",
+			how, cops ? "on" : "off", diff, immune ? "on" : "off", invuln ? "on" : "off",
+			cheats ? "allowed" : "off");
 }
 
 int MpStartMatch(void)
@@ -1137,7 +1164,7 @@ int MpStartMatch(void)
 void MpSendHello(void)
 {
 	unsigned char buf[sizeof(MP_HELLO) + MP_MAX_MODS * sizeof(MP_MOD_INFO) + 4 + MP_PLAYER_ID_LEN
-			  + 5 + MP_HELLO_VER_MAX + 5 + MP_PASSWORD_MAX];
+			  + 5 + MP_HELLO_VER_MAX + 5 + MP_PASSWORD_MAX + 5];
 	MP_HELLO h;
 	int n, len;
 
@@ -1206,6 +1233,11 @@ void MpSendHello(void)
 		memcpy(buf + len + 5, gMp.config.joinPassword, (size_t)pl);
 		len += 5 + pl;
 	}
+
+	/* the arenas block (mp_proto.h, MP_HELLO_ARENA_TAG): always, last */
+	memcpy(buf + len, MP_HELLO_ARENA_TAG, 4);
+	buf[len + 4] = (unsigned char)MpArenaLocalBits();
+	len += 5;
 
 	MpSendToHost(MP_TAG_HELLO, MP_FLAG_RELIABLE, buf, len);
 
@@ -1594,7 +1626,16 @@ void MpHandleHello(int connIndex, const unsigned char* p, int len)
 							if (joinVer[k] < 32 || joinVer[k] > 126)
 								joinVer[k] = '?';
 					}
+					at += 5 + p[at + 4];
 				}
+
+				/* ...the optional password block, then the arenas block (mp 0.25) */
+				if (len >= at + 5 && memcmp(p + at, MP_HELLO_PW_TAG, 4) == 0)
+					at += 5 + p[at + 4];
+
+				pl->arenaBits = 0;
+				if (len >= at + 5 && memcmp(p + at, MP_HELLO_ARENA_TAG, 4) == 0)
+					pl->arenaBits = p[at + 4];
 			}
 
 			if (gMpCtx)
@@ -1629,22 +1670,42 @@ void MpHandleHello(int connIndex, const unsigned char* p, int len)
 			matched ? "" : " [mods differ]");
 }
 
-static int MpRotStopCount(void)
+/* The default order: every city's multiplayer maps in turn (Vegas MP 2 and 3 only
+ * when this machine and every player has them: MpArenaEveryoneHas). Built on each
+ * call, so a player joining without the files takes them out of the next pick. */
+static int MpRotStops(MP_ROT_STOP* out, int max)
 {
-	return MP_ROT_CITIES * MP_ROT_ARENAS;
+	int c, a, n = 0;
+
+	for (c = 0; c < MP_ROT_CITIES; c++)
+	{
+		for (a = 0; a < MpArenaCount(c) && a < MP_ROT_ARENAS_MAX; a++)
+		{
+			if (!MpArenaEveryoneHas(c, a) || n >= max)
+				continue;
+			out[n].city = c;
+			out[n].shape = 1;
+			out[n].arena = a;
+			out[n].area = -1;
+			n++;
+		}
+	}
+	return n;
 }
 
-/* The default order: stop i = city i/2, multiplayer map i%2. */
+static int MpRotStopCount(void)
+{
+	MP_ROT_STOP s[MP_ROT_CITIES * MP_ROT_ARENAS_MAX];
+
+	return MpRotStops(s, MP_ROT_CITIES * MP_ROT_ARENAS_MAX);
+}
+
 static MP_ROT_STOP MpRotStop(int i)
 {
-	MP_ROT_STOP s;
+	MP_ROT_STOP s[MP_ROT_CITIES * MP_ROT_ARENAS_MAX];
+	int n = MpRotStops(s, MP_ROT_CITIES * MP_ROT_ARENAS_MAX);
 
-	i %= MpRotStopCount();
-	s.city = i / MP_ROT_ARENAS;
-	s.shape = 1;
-	s.arena = i % MP_ROT_ARENAS;
-	s.area = -1;
-	return s;
+	return s[(n > 0) ? (i % n) : 0];	/* arenas 0/1 always count, so n >= 8 */
 }
 
 static MP_ROT_STOP MpRotationNext(int city, int shape, int arena)
@@ -1710,7 +1771,8 @@ static int MpLVoteCityIndex(const char* w)
 	return -1;
 }
 
-/* vote.py parse_target: "city <city> [mp [0|1]]", "mp [0|1]", legacy "<city> [mp ..]".
+/* vote.py parse_target: "city <city> [mp [0..3]]", "mp [0..3]", legacy "<city> [mp ..]".
+ * The arena is checked against the city by the caller (MpArenaEveryoneHas).
  * Fills `to` from the current level for what the words leave out. 0 = bad. */
 static int MpLVoteParse(const char* args, MP_ROT_STOP* to)
 {
@@ -1759,7 +1821,7 @@ static int MpLVoteParse(const char* args, MP_ROT_STOP* to)
 	i++;
 	if (i < n)
 	{
-		if ((w[i][0] != '0' && w[i][0] != '1') || w[i][1] != '\0' || i + 1 < n)
+		if (w[i][0] < '0' || w[i][0] > '3' || w[i][1] != '\0' || i + 1 < n)
 			return 0;
 		to->arena = w[i][0] - '0';
 	}
@@ -1802,15 +1864,20 @@ static void MpListenVote(int pid, const char* args)
 			snprintf(line, sizeof(line), "vote in progress -- %s", tally);
 		}
 		else
-			snprintf(line, sizeof(line), "no vote; !vote city <city> [mp [0|1]] or !vote mp [0|1]");
+			snprintf(line, sizeof(line), "no vote; !vote city <city> [mp [0-3]] or !vote mp [0-3]");
 		MpHostSay(line);
 		return;
 	}
 
 	if (strcmp(args, "cancel") == 0)
 	{
-		if (pid != gMp.localPlayerId || !gMpLVote.active)
-			return;		/* the host is the admin of its own game */
+		if (pid != gMp.localPlayerId)
+			return;		/* handled by MpListenCommand auth */
+		if (!gMpLVote.active)
+		{
+			MpHostSay("no vote in progress");
+			return;
+		}
 		gMpLVote.active = 0;
 		gMpLVote.cooldownUntilMs = now + MP_LVOTE_COOLDOWN_MS;
 		MpHostSay("Vote cancelled by the host");
@@ -1819,7 +1886,16 @@ static void MpListenVote(int pid, const char* args)
 
 	if (!MpLVoteParse(args, &to))
 	{
-		MpHostSay("usage: !vote city <city> [mp [0|1]] or !vote mp [0|1]");
+		MpHostSay("usage: !vote city <city> [mp [0-3]] or !vote mp [0-3] (MP 2/3: Vegas)");
+		return;
+	}
+
+	/* mp 0.25: MP 2/3 exist in Vegas only, and only when everyone has the files */
+	if (to.shape && (to.arena >= MpArenaCount(to.city) || !MpArenaEveryoneHas(to.city, to.arena)))
+	{
+		MpHostSay(to.arena >= MpArenaCount(to.city)
+			? "that city has only MP 0 and MP 1"
+			: "not everyone has that map installed (BAKE_D1_CARS builds Vegas MP 2/3)");
 		return;
 	}
 
@@ -2011,6 +2087,21 @@ int MpRelaunchTick(int inFrontend)
 	gMpLaunched = 0;
 	gMp.running = 0;
 
+	if (gMpRelaunch.mode >= 0)
+	{
+		int nextMode = gMpRelaunch.mode;
+
+		gMpRelaunch.mode = -1;
+		MpSetSessionGamemode(nextMode);
+	}
+	if (gMpRelaunch.modeSeconds > 0)
+	{
+		int nextSec = gMpRelaunch.modeSeconds;
+
+		gMpRelaunch.modeSeconds = -1;
+		MpSetSessionModeSeconds(nextSec);
+	}
+
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx, "[mp] listen host: relaunching on city %d shape %d arena %d\n",
 			GameLevel, gMpRelaunch.to.shape, gMpRelaunch.to.arena);
@@ -2028,10 +2119,374 @@ int MpRelaunchTick(int inFrontend)
  * commands plugin uses ('!' or '/' then a non-space, non-'!'/'/' character). Only a
  * dedicated server runs commands; a game host has none, so it must never relay such a
  * line -- it may carry a password meant for a server. */
-static int MpChatIsCommand(const char* t)
+static void MpHostReply(int pid, int connIndex, const char* text)
 {
-	return t != NULL && (t[0] == '!' || t[0] == '/') && t[1] != '\0'
-		&& t[1] != ' ' && t[1] != '!' && t[1] != '/';
+	static const unsigned char ink[3] = { 0xFF, 0xE0, 0x8A };
+	MP_CHAT c;
+
+	if (text == NULL || text[0] == '\0')
+		return;
+
+	if (pid == gMp.localPlayerId)
+	{
+		MpConsoleChat(NULL, 0, 0, 0, 0, text, ink);
+		return;
+	}
+
+	if (connIndex < 0)
+		connIndex = MpConnFindByPlayer(pid);
+	if (connIndex < 0)
+		return;
+
+	memset(&c, 0, sizeof(c));
+	c.playerId = 0xFF;
+	c.reserved[0] = ink[0];
+	c.reserved[1] = ink[1];
+	c.reserved[2] = ink[2];
+	snprintf(c.text, sizeof(c.text), "%s", text);
+	MpSendConn(connIndex, MP_TAG_CHAT, MP_FLAG_RELIABLE, &c, sizeof(c));
+}
+
+static int MpCmdAsciiLower(int c)
+{
+	return (c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c;
+}
+
+static int MpCmdStrIEq(const char* a, const char* b)
+{
+	while (*a && *b)
+	{
+		if (MpCmdAsciiLower((unsigned char)*a) != MpCmdAsciiLower((unsigned char)*b))
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static int MpCmdStrIPrefix(const char* s, const char* prefix)
+{
+	while (*prefix)
+	{
+		if (*s == '\0' || MpCmdAsciiLower((unsigned char)*s) != MpCmdAsciiLower((unsigned char)*prefix))
+			return 0;
+		s++;
+		prefix++;
+	}
+	return 1;
+}
+
+static MP_PLAYER* MpFindPlayerByToken(const char* tok)
+{
+	char* end = NULL;
+	long slot;
+	int i;
+	MP_PLAYER* match = NULL;
+	int matches = 0;
+
+	if (tok == NULL || tok[0] == '\0')
+		return NULL;
+
+	if (tok[0] >= '0' && tok[0] <= '9')
+	{
+		slot = strtol(tok, &end, 10);
+		if (end != tok && *end == '\0' && slot >= 0 && slot < MP_MAX_PLAYERS)
+		{
+			MP_PLAYER* p = MpGetPlayer((int)slot);
+			if (p != NULL)
+				return p;
+		}
+	}
+
+	for (i = 0; i < MP_MAX_PLAYERS; i++)
+	{
+		MP_PLAYER* p = &gMp.players[i];
+		if (p->active && MpCmdStrIEq(p->name, tok))
+			return p;
+	}
+
+	for (i = 0; i < MP_MAX_PLAYERS; i++)
+	{
+		MP_PLAYER* p = &gMp.players[i];
+		if (p->active && MpCmdStrIPrefix(p->name, tok))
+		{
+			match = p;
+			matches++;
+		}
+	}
+
+	return (matches == 1) ? match : NULL;
+}
+
+static void MpListenKick(int pid, int connIndex, const char* args)
+{
+	char buf[128];
+	char* words[8];
+	int nw = 0, n, i;
+	MP_PLAYER* target = NULL;
+	char reason[64];
+	char kickMsg[MP_KICK_TEXT_LEN];
+	char line[128];
+
+	reason[0] = '\0';
+	snprintf(buf, sizeof(buf), "%s", args != NULL ? args : "");
+	{
+		char* p = buf;
+		while (*p != '\0' && nw < 8)
+		{
+			while (*p == ' ' || *p == '\t')
+				p++;
+			if (*p == '\0')
+				break;
+			words[nw++] = p;
+			while (*p != '\0' && *p != ' ' && *p != '\t')
+				p++;
+			if (*p != '\0')
+				*p++ = '\0';
+		}
+	}
+
+	for (n = nw; n > 0; n--)
+	{
+		char cand[128];
+
+		cand[0] = '\0';
+		for (i = 0; i < n; i++)
+		{
+			if (i > 0 && strlen(cand) + 1 < sizeof(cand))
+				strcat(cand, " ");
+			if (strlen(cand) + strlen(words[i]) < sizeof(cand))
+				strcat(cand, words[i]);
+		}
+		target = MpFindPlayerByToken(cand);
+		if (target != NULL)
+		{
+			for (i = n; i < nw; i++)
+			{
+				if (i > n && strlen(reason) + 1 < sizeof(reason))
+					strcat(reason, " ");
+				if (strlen(reason) + strlen(words[i]) < sizeof(reason))
+					strcat(reason, words[i]);
+			}
+			break;
+		}
+	}
+
+	if (target == NULL)
+	{
+		MpHostReply(pid, connIndex, "kick who? (!kick <slot|name> [reason])");
+		return;
+	}
+	if (target->id == gMp.localPlayerId)
+	{
+		MpHostReply(pid, connIndex, "cannot kick the host");
+		return;
+	}
+
+	if (reason[0] != '\0')
+	{
+		snprintf(kickMsg, sizeof(kickMsg), "Kicked by the host: %s", reason);
+		snprintf(line, sizeof(line), "%s was kicked by the host: %s", target->name, reason);
+	}
+	else
+	{
+		snprintf(kickMsg, sizeof(kickMsg), "You were kicked by the host");
+		snprintf(line, sizeof(line), "%s was kicked by the host", target->name);
+	}
+
+	MpHostSay(line);
+	MpKickPlayerReason(target->id, kickMsg);
+}
+
+static void MpListenHelp(int pid, int connIndex, const char* args, int isHost)
+{
+	char word[24];
+	size_t n = 0;
+	const char* p = args;
+
+	while (*p != '\0' && *p != ' ' && *p != '\t' && n + 1 < sizeof(word))
+		word[n++] = (char)MpCmdAsciiLower((unsigned char)*p++);
+	word[n] = '\0';
+
+	if (word[0] == '\0')
+	{
+		if (isHost)
+		{
+			MpHostReply(pid, connIndex,
+				"Host commands: !map !mode !endvote !endround !restart !kick !vote !help");
+		}
+		else
+		{
+			MpHostReply(pid, connIndex,
+				"Commands: !vote <city|mp>, !mode, !help [cmd]");
+		}
+		return;
+	}
+
+	if (strcmp(word, "map") == 0 || strcmp(word, "changemap") == 0)
+		MpHostReply(pid, connIndex, "!map <city> [mp [0-3]] | !map mp [0-3] -- force map switch (host)");
+	else if (strcmp(word, "mode") == 0 || strcmp(word, "gamemode") == 0)
+		MpHostReply(pid, connIndex, "!mode [0-3|ride|fox|bomb|cnr] [minutes] -- show or switch mode (host)");
+	else if (strcmp(word, "endvote") == 0 || strcmp(word, "cancelvote") == 0)
+		MpHostReply(pid, connIndex, "!endvote -- cancel the active map vote (host)");
+	else if (strcmp(word, "endround") == 0 || strcmp(word, "skipround") == 0 || strcmp(word, "skip") == 0)
+		MpHostReply(pid, connIndex, "!endround -- end the current timed round now (host)");
+	else if (strcmp(word, "restart") == 0 || strcmp(word, "restartround") == 0)
+		MpHostReply(pid, connIndex, "!restart -- restart the current round now (host)");
+	else if (strcmp(word, "kick") == 0)
+		MpHostReply(pid, connIndex, "!kick <slot|name> [reason] -- remove a player (host)");
+	else if (strcmp(word, "vote") == 0)
+		MpHostReply(pid, connIndex, "!vote city <city> [mp [0-3]] | !vote mp [0-3] | !vote cancel");
+	else
+		MpHostReply(pid, connIndex, "unknown command (try !help)");
+}
+
+static void MpListenCommand(int pid, int connIndex, const char* text)
+{
+	MP_CMD_PARSED cmd;
+	char line[128];
+	int isHost = (pid >= 0 && pid == gMp.localPlayerId);
+
+	if (!MpCmdParse(text, &cmd))
+		return;
+
+	if (!MpCmdAuthorize(pid, gMp.localPlayerId, cmd.adminOnly))
+	{
+		if (gMpCtx != NULL)
+			gMpCtx->jer_log(gMpCtx, "[mp] denied !%s from player %d (host only)\n",
+				cmd.name, pid);
+		snprintf(line, sizeof(line), "!%s is for the host only", cmd.name);
+		MpHostReply(pid, connIndex, line);
+		return;
+	}
+
+	switch (cmd.kind)
+	{
+	case MP_CMD_HELP:
+		MpListenHelp(pid, connIndex, cmd.args, isHost);
+		break;
+
+	case MP_CMD_VOTE:
+		MpListenVote(pid, cmd.args);
+		break;
+
+	case MP_CMD_ENDVOTE:
+		MpListenVote(pid, "cancel");
+		break;
+
+	case MP_CMD_MAP:
+	{
+		MP_ROT_STOP to;
+
+		if (cmd.args[0] == '\0')
+		{
+			MP_ROT_STOP cur = { GameLevel, gBootMpLevel ? 1 : 0, gBootMpArena, -1 };
+			char where[24];
+
+			MpRotWhere(&cur, where, sizeof(where));
+			snprintf(line, sizeof(line), "map: %s -- !map <city> [mp [0-3]] | !map mp [0-3]", where);
+			MpHostReply(pid, connIndex, line);
+			break;
+		}
+		if (!MpLVoteParse(cmd.args, &to))
+		{
+			MpHostReply(pid, connIndex, "usage: !map <city> [mp [0-3]] | !map mp [0-3]");
+			break;
+		}
+		if (to.shape && (to.arena >= MpArenaCount(to.city) || !MpArenaEveryoneHas(to.city, to.arena)))
+		{
+			MpHostReply(pid, connIndex, to.arena >= MpArenaCount(to.city)
+				? "that city has only MP 0 and MP 1"
+				: "not everyone has that map installed (BAKE_D1_CARS builds Vegas MP 2/3)");
+			break;
+		}
+		if (to.city == GameLevel && to.shape == (gBootMpLevel ? 1 : 0) &&
+			(!to.shape || to.arena == gBootMpArena))
+		{
+			MpHostReply(pid, connIndex, "the game is already on that map");
+			break;
+		}
+		gMpLVote.active = 0;
+		gMpRelaunch.mode = -1;
+		gMpRelaunch.modeSeconds = -1;
+		MpListenSwitch(&to, "host command");
+		break;
+	}
+
+	case MP_CMD_MODE:
+	{
+		int mode = -1, sec = -1;
+
+		if (cmd.args[0] == '\0')
+		{
+			if (MpModeUsesTimer(gMp.gamemode))
+				snprintf(line, sizeof(line), "mode: %d (%s), %ds rounds",
+					gMp.gamemode, MpModeName(gMp.gamemode), MpSessionModeSeconds());
+			else
+				snprintf(line, sizeof(line), "mode: %d (%s)",
+					gMp.gamemode, MpModeName(gMp.gamemode));
+			MpHostReply(pid, connIndex, line);
+			break;
+		}
+		if (!MpCmdParseMode(cmd.args, &mode, &sec))
+		{
+			MpHostReply(pid, connIndex, "usage: !mode <0-3|ride|fox|bomb|cnr> [minutes]");
+			break;
+		}
+		{
+			MP_ROT_STOP cur = { GameLevel, gBootMpLevel ? 1 : 0, gBootMpArena, -1 };
+
+			gMpLVote.active = 0;
+			gMpRelaunch.mode = mode;
+			gMpRelaunch.modeSeconds = sec;
+			snprintf(line, sizeof(line), "mode %s", MpModeName(mode));
+			MpListenSwitch(&cur, line);
+		}
+		break;
+	}
+
+	case MP_CMD_ENDROUND:
+		if (!gMp.running)
+		{
+			MpHostReply(pid, connIndex, "match is not running yet");
+			break;
+		}
+		if (!MpModeUsesTimer(gMp.gamemode))
+		{
+			MpHostReply(pid, connIndex, "current mode has no round timer");
+			break;
+		}
+		if (MpHostMarkForceEnd())
+			MpHostSay("Round ended by the host");
+		else
+			MpHostReply(pid, connIndex, "no active round to end");
+		break;
+
+	case MP_CMD_RESTART:
+		if (!gMp.running)
+		{
+			MpHostReply(pid, connIndex, "match is not running yet");
+			break;
+		}
+		if (MpHostMarkForceRestart())
+			MpHostSay("Round restarted by the host");
+		else
+			MpHostReply(pid, connIndex, "cannot restart round right now");
+		break;
+
+	case MP_CMD_KICK:
+		MpListenKick(pid, connIndex, cmd.args);
+		break;
+
+	case MP_CMD_NONE:
+	default:
+		if (gMpCtx != NULL && !isHost)
+			gMpCtx->jer_log(gMpCtx, "[mp] dropped chat command '!%s' from player %d (not relayed)\n",
+				cmd.name, pid);
+		snprintf(line, sizeof(line), "unknown command '!%s' (try !help)", cmd.name);
+		MpHostReply(pid, connIndex, line);
+		break;
+	}
 }
 
 void MpSendChat(const char* text)
@@ -2045,15 +2500,9 @@ void MpSendChat(const char* text)
 	c.playerId = (uint8_t)(gMp.localPlayerId < 0 ? 0 : gMp.localPlayerId);
 	snprintf(c.text, sizeof(c.text), "%s", text);
 
-	if (MpIsHost() && MpChatIsCommand(c.text))
+	if (MpIsHost() && MpCmdIsCommand(c.text))
 	{
-		/* the one command a game host runs itself: !vote (0.24.0) */
-		if (strncmp(c.text + 1, "vote", 4) == 0 && (c.text[5] == '\0' || c.text[5] == ' '))
-		{
-			MpListenVote(gMp.localPlayerId, c.text + 5);
-			return;
-		}
-		MpConsoleLine("chat commands only work on a dedicated server; not sent");
+		MpListenCommand(gMp.localPlayerId, -1, c.text);
 		return;
 	}
 
@@ -2098,18 +2547,11 @@ void MpHandleChat(int connIndex, const unsigned char* p, int len)
 		memset(c.reserved, 0, sizeof(c.reserved));	/* a peer cannot mark itself [Admin] */
 	}
 
-	/* A peer's "!login ..." reached a game host, which runs no commands: drop it
-	 * unseen. Printing or relaying it would show a password to every player. */
-	if (MpIsHost() && MpChatIsCommand(c.text))
+	/* Commands on a game host are handled here and never relayed to peers. */
+	if (MpIsHost() && MpCmdIsCommand(c.text))
 	{
-		/* !vote is run here (never relayed: the host announces the tally) */
-		if (from >= 0 && strncmp(c.text + 1, "vote", 4) == 0 && (c.text[5] == '\0' || c.text[5] == ' '))
-		{
-			MpListenVote(from, c.text + 5);
-			return;
-		}
-		if (gMpCtx != NULL)
-			gMpCtx->jer_log(gMpCtx, "[mp] dropped a chat command from player %d (not relayed)\n", (int)c.playerId);
+		if (from >= 0)
+			MpListenCommand(from, connIndex, c.text);
 		return;
 	}
 
@@ -2186,10 +2628,14 @@ void MpHandleLeave(int connIndex, const unsigned char* p, int len)
 /* The host removing a player. The only kick path: send the message AND keep
  * the teardown in one place by letting the kicked client drive it. Only the
  * host may kick, and only a non-zero player id (the host is id 0). */
-void MpKickPlayer(int playerId)
+static void MpKickPlayerReason(int playerId, const char* reason)
 {
-	MP_KICK k;
-	int conn;
+	struct
+	{
+		MP_KICK k;
+		char text[MP_KICK_TEXT_LEN];
+	} pkt;
+	int conn, pktLen;
 
 	if (!MpIsHost())
 		return;
@@ -2202,13 +2648,22 @@ void MpKickPlayer(int playerId)
 	if (conn < 0)
 		return;
 
-	memset(&k, 0, sizeof(k));
-	k.playerId = (uint8_t)playerId;
+	memset(&pkt, 0, sizeof(pkt));
+	pkt.k.playerId = (uint8_t)playerId;
+	pktLen = (int)sizeof(MP_KICK);
+
+	if (reason != NULL && reason[0] != '\0')
+	{
+		snprintf(pkt.text, sizeof(pkt.text), "%s", reason);
+		pktLen = (int)sizeof(pkt);
+	}
 
 	if (gMpCtx != NULL)
-		gMpCtx->jer_log(gMpCtx, "[mp] kicking player %d (conn %d)\n", playerId, conn);
+		gMpCtx->jer_log(gMpCtx, "[mp] kicking player %d (conn %d)%s%s\n",
+			playerId, conn, (reason != NULL && reason[0] != '\0') ? ": " : "",
+			(reason != NULL && reason[0] != '\0') ? reason : "");
 
-	MpSendConn(conn, MP_TAG_KICK, MP_FLAG_RELIABLE, &k, sizeof(k));
+	MpSendConn(conn, MP_TAG_KICK, MP_FLAG_RELIABLE, &pkt, pktLen);
 
 	/* The removal on THIS side is the kicked client's own LEAVE (MpLeaveSession
 	 * replies with one), exactly as for any other leaver, which is what keeps the
@@ -2216,6 +2671,11 @@ void MpKickPlayer(int playerId)
 	 * by the ordinary 30 s liveness check. (Half-closing here instead was tried and
 	 * reverted: the FIN raced the KICK, so the client saw a bare connection loss
 	 * and never printed "kicked by the host".) */
+}
+
+void MpKickPlayer(int playerId)
+{
+	MpKickPlayerReason(playerId, NULL);
 }
 
 int MpRejoinActive(void)

@@ -133,25 +133,45 @@ int MpSetSessionGamemode(int gamemode)
 	return gMp.gamemode;
 }
 
+/* mp 0.25: the round time is SECONDS and belongs to the game mode: the host's
+ * saved choice for the mode now selected ([mp] round_seconds_<mode>), so switching
+ * the lobby's mode shows that mode's own time. */
+int MpSessionModeSeconds(void)
+{
+	int gm = gMp.gamemode;
+
+	if (gm < 0 || gm >= MP_GAMEMODE_COUNT)
+		return MpMarkDefaultSeconds(gm);
+	return MpMarkClampSeconds(gMp.config.modeSeconds[gm] > 0 ? gMp.config.modeSeconds[gm] : MpMarkDefaultSeconds(gm));
+}
+
+int MpSetSessionModeSeconds(int seconds)
+{
+	int gm = gMp.gamemode;
+
+	seconds = MpMarkClampSeconds(seconds);
+
+	if (MpIsHost() && !gMp.running && gm >= 0 && gm < MP_GAMEMODE_COUNT &&
+		gMp.config.modeSeconds[gm] != seconds)
+	{
+		gMp.config.modeSeconds[gm] = seconds;	/* the host's default for this mode */
+		MpConfigSave();
+
+		if (gMpCtx != NULL)
+			gMpCtx->jer_log(gMpCtx, "[mp] lobby round time (%s): %d s\n", MpModeName(gm), seconds);
+	}
+
+	return MpSessionModeSeconds();
+}
+
 int MpSessionModeMinutes(void)
 {
-	return gMp.modeMinutes > 0 ? MpMarkClampMinutes(gMp.modeMinutes) : MP_MARK_MINUTES_DEFAULT;
+	return (MpSessionModeSeconds() + 59) / 60;
 }
 
 int MpSetSessionModeMinutes(int minutes)
 {
-	minutes = MpMarkClampMinutes(minutes);
-
-	if (MpIsHost() && !gMp.running && gMp.modeMinutes != minutes)
-	{
-		gMp.modeMinutes = minutes;
-		gMp.config.modeMinutes = minutes;	/* the host's default for the next session */
-		MpConfigSave();
-
-		if (gMpCtx != NULL)
-			gMpCtx->jer_log(gMpCtx, "[mp] lobby mode time: %d min\n", minutes);
-	}
-
+	MpSetSessionModeSeconds(MpMarkClampMinutes(minutes) * 60);
 	return MpSessionModeMinutes();
 }
 
@@ -344,6 +364,19 @@ void MpLaunchLocal(void)
 	 * from the shape the host published, so the host and a client that booted with
 	 * a different -mp still load the SAME map. It used to be hardcoded 0, which
 	 * silently ignored the arena on every machine. */
+	/* mp 0.25: an extra arena is only loose mission files. Without them the BLK
+	 * has no such mission and the load reads garbage, so fall back to MP 0 and
+	 * say why (the host and dedi only pick one every player has; this is the
+	 * last line of defence). */
+	if (gBootMpLevel && !MpArenaInstalled(gMp.city, gBootMpArena))
+	{
+		if (gMpCtx)
+			gMpCtx->jer_log(gMpCtx, "[mp] arena %d of city %d is not installed here (run BAKE_D1_CARS to build Vegas MP 2/3) - loading MP 0 instead\n",
+				gBootMpArena, gMp.city);
+		jer_notify("This map is not installed - run Bake to add Vegas MP 2/3", 4, 4);
+		gBootMpArena = 0;
+	}
+
 	gSubGameNumber = gBootMpLevel ? gBootMpArena : 0;
 
 	if (gMp.timeOfDay >= 0)
@@ -522,6 +555,97 @@ void MpSetMapShape(int mpLevel, int arena)
 {
 	gBootMpLevel = mpLevel ? 1 : 0;
 	gBootMpArena = arena & MP_SESSION_ARENA_MASK;
+}
+
+/* ---- EXTRA ARENAS (mp 0.25) -------------------------------------------------
+ * Driver 2 ships two multiplayer maps per city (arena 0 and 1, in MISSIONS.BLK).
+ * Vegas has two more regions in its multiplayer level that only the 2-player
+ * Checkpoint races reach; tools/make_vegas_arenas.py (run by BAKE_D1_CARS) writes
+ * them as loose MISSIONS\M<n>.D2MS files, which LoadMission reads before the BLK.
+ * Arena n of city c is mission 58 + c*2 + night + n*440 (glaunch.c).
+ *
+ * WITHOUT the files the BLK has no such entry and LoadMission reads garbage, so
+ * every path that could load one (the menus, the votes, the rotation and the
+ * launch itself) asks here first. */
+#define MP_ARENA_CITY_VEGAS	2
+
+static int MpArenaMission(int city, int night, int arena)
+{
+	return 58 + city * 2 + (night ? 1 : 0) + arena * 440;
+}
+
+int MpArenaCount(int city)
+{
+	return (city == MP_ARENA_CITY_VEGAS) ? 4 : 2;
+}
+
+int MpArenaInstalled(int city, int arena)
+{
+	static unsigned long checkedAt;
+	static int have = -1;
+
+	if (arena >= 0 && arena < 2)
+		return 1;
+
+	if (city != MP_ARENA_CITY_VEGAS || arena < 0 || arena >= MpArenaCount(city))
+		return 0;
+
+	/* the menus ask every frame: look at the disk at most once a second */
+	if (have < 0 || MpNowMs() - checkedAt > 1000)
+	{
+		int a, night;
+		char name[40];
+
+		have = 1;
+		for (a = 2; a < 4 && have; a++)
+		{
+			for (night = 0; night < 2 && have; night++)
+			{
+				snprintf(name, sizeof(name), "MISSIONS\\M%d.D2MS", MpArenaMission(city, night, a));
+				if (!FileExists(name))
+					have = 0;
+			}
+		}
+		checkedAt = MpNowMs();
+	}
+
+	return have;
+}
+
+int MpArenaLocalBits(void)
+{
+	return MpArenaInstalled(MP_ARENA_CITY_VEGAS, 2) ? MP_HELLO_ARENA_VEGAS23 : 0;
+}
+
+int MpArenaEveryoneHas(int city, int arena)
+{
+	int i;
+
+	if (!MpArenaInstalled(city, arena))
+		return 0;
+
+	if (arena < 2)
+		return 1;
+
+	for (i = 0; i < MP_MAX_PLAYERS; i++)
+	{
+		const MP_PLAYER* pl = &gMp.players[i];
+
+		if (!pl->active || pl->isLocal)
+			continue;
+
+		if (!(pl->arenaBits & MP_HELLO_ARENA_VEGAS23))
+			return 0;
+	}
+	return 1;
+}
+
+const char* MpArenaTitle(int city, int arena)
+{
+	static const char* const kBase[4] = { "MP 0", "MP 1", "MP 2", "MP 3" };
+
+	(void)city;
+	return (arena >= 0 && arena < 4) ? kBase[arena] : "MP ?";
 }
 
 /* JOIN / LEAVE SOUNDS (0.23.3). The frontend's own menu samples, which mp asks

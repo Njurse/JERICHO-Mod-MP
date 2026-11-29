@@ -134,6 +134,52 @@ typedef enum
 	MP_MODE_MUSIC_PURSUIT = 2
 } MP_MODE_MUSIC;
 
+/* SHARED RESPAWN / CAR-SWAP RULES (mp 0.25). Two small rule sets any mode can reuse:
+ * pick a PRESET by id in the descriptor (respawnPreset / swapPreset), and override
+ * single flags with `ruleOverrides` (the descriptor's own respawn, respawnDelayFrames,
+ * respawnHold and carSwap fields then replace the preset's). Preset 0 = none: the
+ * descriptor's own fields apply, exactly as before presets existed.
+ * A host / dedi may also force a preset for the whole match (MpModeSetRulePresets, it
+ * rides JPMK flags); that REPLACES the mode's preset and overrides. */
+enum
+{
+	MP_MODE_RESPAWN_P_NONE = 0,	/* no preset: the descriptor's own fields */
+	MP_MODE_RESPAWN_P_FREE = 1,	/* respawn at once, anytime (also at the round end) */
+	MP_MODE_RESPAWN_P_ROUND = 2,	/* at once in a live round; held while the round is over
+					 * or counting down (Fox n Hounds / Car Bomb Tag / Cops n
+					 * Robbers today) */
+	MP_MODE_RESPAWN_P_DELAY = 3,	/* "Respawn in 5" after a wreck; held between rounds */
+	MP_MODE_RESPAWN_P_BETWEEN = 4,	/* no respawn in a live round: out, spectating, until the
+					 * next round's countdown ("no respawn" / "between rounds") */
+	MP_MODE_RESPAWN_P_COUNT = 5
+};
+
+/* What the pause menu's / picker's car change does in a session round mode. */
+enum
+{
+	MP_MODE_SWAP_ROUND = 0,		/* today's rule: a pick is SAVED and put under the player at
+					 * their next respawn or round countdown; swaps at once only
+					 * while waiting, between rounds, or benched */
+	MP_MODE_SWAP_FREE = 1,		/* swap at once, anytime */
+	MP_MODE_SWAP_LOCKED = 2		/* refused while a round is running (a role mode still saves
+					 * its role pick for the next round) */
+};
+
+enum
+{
+	MP_MODE_SWAP_P_NONE = 0,	/* no preset: the descriptor's own carSwap / carChangeLocked */
+	MP_MODE_SWAP_P_ROUND = 1,	/* = MP_MODE_SWAP_ROUND */
+	MP_MODE_SWAP_P_FREE = 2,	/* = MP_MODE_SWAP_FREE */
+	MP_MODE_SWAP_P_LOCKED = 3,	/* = MP_MODE_SWAP_LOCKED */
+	MP_MODE_SWAP_P_COUNT = 4
+};
+
+/* ruleOverrides bits: which of the descriptor's own fields beat the presets. */
+#define MP_MODE_OVR_RESPAWN	0x01	/* respawn */
+#define MP_MODE_OVR_DELAY	0x02	/* respawnDelayFrames */
+#define MP_MODE_OVR_HOLD	0x04	/* respawnHold */
+#define MP_MODE_OVR_SWAP	0x08	/* carSwap */
+
 typedef struct MP_MODE_TEAM
 {
 	char    name[MP_MODE_TEAM_NAME_MAX];
@@ -203,6 +249,12 @@ typedef struct MP_MODE_DESC
 	 * every mode before 0.23.3). The round modes hold ENDED (the result and
 	 * the intermission) and COUNTDOWN (the start cluster places the cars). */
 	int               respawnHold;
+
+	/* Shared respawn / swap rules (see MP_MODE_RESPAWN_P_*, MP_MODE_SWAP_P_*). */
+	int               respawnPreset;	/* MP_MODE_RESPAWN_P_*, 0 = use the fields above */
+	int               swapPreset;		/* MP_MODE_SWAP_P_*, 0 = carChangeLocked decides */
+	int               ruleOverrides;	/* MP_MODE_OVR_* */
+	int               carSwap;		/* MP_MODE_SWAP_*, read only with MP_MODE_OVR_SWAP */
 } MP_MODE_DESC;
 
 /* A respawnHold bit for one referee phase (MP_MARK_PHASE_*, mp_proto.h). */
@@ -234,6 +286,18 @@ int         MpModeTimerKind(int mode);			/* MP_MODE_TIMER_* */
 int         MpModeUsesTimer(int mode);			/* 1 = marked player + clock (JPMK) */
 int         MpModeMusic(int mode);			/* MP_MODE_MUSIC_* while live */
 int         MpModeKeepsScore(int mode);		/* 1 = scores carry across rounds */
+
+/* The match's forced presets (host / dedi word on JPMK), 0 = the mode's own. Cleared by
+ * MpMarkReset. Names: "free", "round", "delay", "between" (aliases none/out) and
+ * "round" / "free" / "locked" for swap; 0 for an unknown name. */
+void        MpModeSetRulePresets(int respawnPreset, int swapPreset);
+int         MpModeRespawnPresetByName(const char* name);
+int         MpModeSwapPresetByName(const char* name);
+const char* MpModeRespawnPresetName(int preset);
+const char* MpModeSwapPresetName(int preset);
+
+/* MP_MODE_SWAP_*: what a car change does right now in this mode. */
+int         MpModeCarSwapPolicy(int mode);
 
 /* 1 = the mode holds the normal respawn while the referee is in `phase`
  * (MP_MARK_PHASE_*). Mode 0 and an unknown id: never. */

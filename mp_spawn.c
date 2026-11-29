@@ -181,14 +181,21 @@ void MpClearDeathState(void)
 	pedestrianFelony = 0;
 }
 
-/* The car slot a respawn should place: our row's car, and when the row has not caught
- * up yet (just got in, a car swap in flight) the engine's own player car. -1 = none. */
+/* The car slot a respawn should place: THE ENGINE'S PLAYER CAR, and our row's car only
+ * when the engine's cannot be placed. -1 = none.
+ *
+ * The engine's car first because it is the one the death test reads (HandleGameOver:
+ * car_data[player[].playerCarId].totalDamage against MaxPlayerDamage). The row's carId
+ * can lag it or disagree with it -- a car swap MpFollowLocalCar has not adopted yet,
+ * or a seat it REFUSES to adopt ("car change: slot N has no usable car", the wrong /
+ * stand-in car a missing special left us in). Placing and repairing the row's car then
+ * left the car we were actually in at its damage cap, so the very next frame the
+ * engine said "You wrecked your vehicle" again, asked for the game over again and we
+ * respawned the wrong car again: the wreck loop. */
 static int MpRespawnCarSlot(MP_PLAYER* me)
 {
-	int slot = (me != NULL) ? me->carId : -1;
-
-	if (slot >= 0 && slot < MAX_CARS && car_data[slot].controlType != CONTROL_TYPE_NONE)
-		return slot;
+	int row = (me != NULL) ? me->carId : -1;
+	int slot;
 
 	if (player[0].playerType == PLAYER_TYPE_CAR)
 	{
@@ -197,14 +204,72 @@ static int MpRespawnCarSlot(MP_PLAYER* me)
 		if (slot >= 0 && slot < MAX_CARS && car_data[slot].controlType != CONTROL_TYPE_NONE &&
 			car_data[slot].ap.carCos != NULL)
 		{
-			if (gMpCtx != NULL)
-				gMpCtx->jer_log(gMpCtx, "[mp] respawn: row carId %d not usable - using engine playerCarId %d\n",
-					me != NULL ? me->carId : -1, slot);
+			if (slot != row && gMpCtx != NULL)
+				gMpCtx->jer_log(gMpCtx, "[mp] respawn: row carId %d is not the car we are in - using engine playerCarId %d\n",
+					row, slot);
 			return slot;
 		}
 	}
 
+	if (row >= 0 && row < MAX_CARS && car_data[row].controlType != CONTROL_TYPE_NONE)
+		return row;
+
 	return -1;
+}
+
+/* WHOLE AGAIN: the damage the death test reads, and the drawn dents with it (totalDamage
+ * alone leaves the car looking caved in, because the DRAWN vertices only come back from
+ * the clean model through CreateDentableCar). */
+static void MpRepairCar(CAR_DATA* cp)
+{
+	if (cp == NULL)
+		return;
+
+	cp->totalDamage = 0;
+	memset(cp->ap.damage, 0, sizeof(cp->ap.damage));
+
+	if (cp->ap.carCos != NULL)
+	{
+		CreateDentableCar(cp);
+		CarReapplyHubcapState(cp->id);
+	}
+
+	cp->ap.needsDenting = 0;
+}
+
+/* The death test reads the ENGINE's player car. Whatever a refused death did or could
+ * not do with the car it placed, that one must be under the cap, or the test fires again
+ * on the next frame. Only the damage figure: a car we could not place may be a slot with
+ * no cosmetics to rebuild dents from. */
+static void MpClearEngineCarWreck(void)
+{
+	int id = player[0].playerCarId;
+
+	if (player[0].playerType == PLAYER_TYPE_CAR && id >= 0 && id < MAX_CARS &&
+		MaxPlayerDamage[0] > 0 && car_data[id].totalDamage >= MaxPlayerDamage[0])
+		car_data[id].totalDamage = 0;
+}
+
+/* JER_EVENT_GET_DEATH_HELD (HandleGameOver, every frame, per player in a car): a death
+ * we refused but deliberately left WRECKED -- the mode's respawn delay ("Respawn in N"),
+ * a round that holds respawn (over / counting down), or out until the next round -- is
+ * already answered. Without this the engine re-tested the wreck on the next frame, set
+ * dying again, put "You wrecked your vehicle" back up and asked for the game over again,
+ * every ~3 s for as long as the wreck stood (a whole round, for a player who was out).
+ * MpRespawnHoldTick / MpRespawnDelayTick end each of these, and the flag goes with them. */
+int MpOnDeathHeld(void* userdata, void* args)
+{
+	JER_ARGS_DEATH_HELD* a = (JER_ARGS_DEATH_HELD*)args;
+
+	(void)userdata;
+
+	if (a == NULL || a->playerId != 0 || !gMp.running)
+		return JER_RESULT_CONTINUE;
+
+	if (gMpRespawnOut || gMpRespawnDelayArmed || gMpRespawnDeferred)
+		a->held = 1;
+
+	return JER_RESULT_CONTINUE;
 }
 
 /* A FRESH CAR for an on-foot respawn whose parked car someone else has taken: the same
@@ -334,6 +399,11 @@ static int MpRespawnOnFoot(MP_PLAYER* me)
 		 * ChangePedPlayerToCar clears pPed, the stale ped must not stay in the pool). */
 		ChangePedPlayerToCar(0, cp);
 		RemovePlayerPedestrian(ped);
+
+		/* A parked car left at its damage cap is no car to respawn into: it will not
+		 * drive (the pad is ignored at the cap) and the next pursuit kills it again. */
+		if (MaxPlayerDamage[0] > 0 && cp->totalDamage >= MaxPlayerDamage[0])
+			MpRepairCar(cp);
 
 		cp->felonyRating = 0;
 		player[0].cameraAngle = cp->hd.direction + 1536;
@@ -694,6 +764,7 @@ int MpRespawnAfterDeath(void)
 	if (slot < 0)
 	{
 		MpClearDeathState();
+		MpClearEngineCarWreck();	/* or the death test fires again next frame */
 
 		if (gMpCtx != NULL)
 			gMpCtx->jer_log(gMpCtx, "[mp] death in a session with no car slot we can place - game over refused, left in place\n");
@@ -788,8 +859,12 @@ int MpRespawnAfterDeath(void)
 
 		if (!ok)
 		{
-			/* At worst: refuse and leave the car where it is. */
+			/* At worst: refuse and leave the car where it is -- but WHOLE, or the
+			 * death test re-arms on the next frame and this refusal repeats every
+			 * few seconds with the "wrecked" banner each time. */
 			MpClearDeathState();
+			MpRepairCar(cp);
+			MpClearEngineCarWreck();
 			cp->felonyRating = 0;
 
 			if (gMpCtx != NULL)
@@ -802,14 +877,10 @@ int MpRespawnAfterDeath(void)
 	cp->hd.speed = 0;
 	cp->wheel_angle = 0;
 
-	/* REPAIRED, and handed back whole: totalDamage alone leaves the car looking caved in,
-	 * because the DRAWN vertices only come back from the clean model through
-	 * CreateDentableCar (the same reason the restart above needs it). */
-	cp->totalDamage = 0;
-	memset(cp->ap.damage, 0, sizeof(cp->ap.damage));
-	CreateDentableCar(cp);
-	CarReapplyHubcapState(cp->id);
-	cp->ap.needsDenting = 0;
+	/* REPAIRED, and handed back whole (MpRepairCar) -- and the car the engine's death
+	 * test reads, if that is somehow not the one placed. */
+	MpRepairCar(cp);
+	MpClearEngineCarWreck();
 
 	/* NOT DYING ANY MORE, and NOT WANTED. Repairing the CAR is not enough: the mission's
 	 * death route counts the player down through tannerDeathTimer -> player[].dying, and
@@ -1428,22 +1499,44 @@ int MpFindRoadSpotWide(int carId, int* outX, int* outZ, int* outDir)
 
 			rnd = rnd * 1103515245u + 12345u;
 
-			r = (int)((rnd >> 8) % (unsigned int)(regions_across * regions_down));
+			/* A MULTIPLAYER MAP (an arena) is its own four regions and nothing else:
+			 * the level does not spool (doSpooling 0), and the multiplayer level's
+			 * other data-bearing regions are the OTHER arenas. Picking across the
+			 * whole map put the Cops n Robbers getaway in a different arena -- out
+			 * of bounds, its streaming evicting the arena, off the minimap. So pick
+			 * among the arena's own resident regions, and never stream. */
+			if (gMultiplayerLevels)
+			{
+				r = multiplayerregions[(rnd >> 8) & 3];
 
-			if (r == startRegion || !jer_map_region_has_data(r))
-				continue;
+				if (r < 0 || !jer_map_region_resident(r))
+					continue;
 
-			rx = r % regions_across;
-			rz = r / regions_across;
+				rx = r % regions_across;
+				rz = r / regions_across;
+				cx = rx * regionWorld - units_across_halved + regionWorld / 2;
+				cz = rz * regionWorld - units_down_halved + regionWorld / 2;
+				(void)startRegion;
+			}
+			else
+			{
+				r = (int)((rnd >> 8) % (unsigned int)(regions_across * regions_down));
 
-			cx = rx * regionWorld - units_across_halved + regionWorld / 2;
-			cz = rz * regionWorld - units_down_halved + regionWorld / 2;
+				if (r == startRegion || !jer_map_region_has_data(r))
+					continue;
 
-			/* The ONLY spool this placement makes. A region with nothing to load
-			 * is re-picked rather than landed in. The point is a stream target,
-			 * not a landing spot, so it skips MpWarpSpotOk's cell test. */
-			if (!MpStreamRegionAt(cx, cz))
-				continue;
+				rx = r % regions_across;
+				rz = r / regions_across;
+
+				cx = rx * regionWorld - units_across_halved + regionWorld / 2;
+				cz = rz * regionWorld - units_down_halved + regionWorld / 2;
+
+				/* The ONLY spool this placement makes. A region with nothing to load
+				 * is re-picked rather than landed in. The point is a stream target,
+				 * not a landing spot, so it skips MpWarpSpotOk's cell test. */
+				if (!MpStreamRegionAt(cx, cz))
+					continue;
+			}
 
 			gMpWideRegion = r;
 			gMpWideTries = 0;
@@ -1496,6 +1589,10 @@ int MpFindRoadSpotWide(int carId, int* outX, int* outZ, int* outDir)
 				continue;
 
 			if (!MpJoinSpotClearOfPlayers(x, z, -1, carId))
+				continue;
+
+			/* an arena: the spot must be in the arena's own (resident) regions */
+			if (gMultiplayerLevels && !jer_map_region_resident(jer_map_region_of(x, z)))
 				continue;
 
 			if (!MpWarpStreamTo(x, z))	/* confirm the final spot's area */

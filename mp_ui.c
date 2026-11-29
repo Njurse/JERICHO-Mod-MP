@@ -73,6 +73,7 @@ enum
 	M_HOST_ROUNDS,	/* Host Game > Round Settings (time, intermission) */
 	M_HOST_RULES,	/* Host Game > Session Rules (police, immunity, invulnerability) */
 	M_HOST_ACCESS,	/* Host Game > Access (password, mod matching) */
+	M_VEGAS_MAPS,	/* mp 0.25: Vegas's multiplayer maps, MP 0..3 (the stock list has 2) */
 	M_COUNT
 };
 
@@ -81,7 +82,7 @@ enum
 static const char* const kMenuIds[M_COUNT] = {
 	"mp.root", "mp.lan", "mp.online", "mp.host", "mp.mode", "mp.join",
 	"mp.lobby", "mp.jmpoptions", "mp.name", "mp.manual", "mp.gamemode",
-	"mp.host.rounds", "mp.host.rules", "mp.host.access"
+	"mp.host.rounds", "mp.host.rules", "mp.host.access", "mp.vegasmaps"
 };
 static int gMenuIdx[M_COUNT];
 static int gMenusResolved;	/* set once MpResolveMenus has run: an index is only
@@ -224,6 +225,20 @@ static void LblCopDiff(void* ud, char* o, int n) { (void)ud; snprintf(o, n, "Cop
 static void LblInvuln(void* ud, char* o, int n)  { (void)ud; snprintf(o, n, "Invulnerability: < %s >", gMp.config.invuln ? "On" : "Off"); }
 static void LblImmune(void* ud, char* o, int n)  { (void)ud; snprintf(o, n, "Immunity: < %s >", gMp.config.immune ? "On" : "Off"); }
 
+/* ALLOW CHEATS (mp 0.25): may players use the pause menu's own immunity,
+ * invulnerability, respawn, super turbo and instant car change. Saved PER MODE
+ * ([mp] allow_cheats_<mode>): on for Take a Ride, off for the contests until the
+ * host says otherwise. The row edits the mode the Game mode row shows. */
+static int CheatsModeIdx(void)
+{
+	return (gMp.gamemode >= 0 && gMp.gamemode < MP_GAMEMODE_COUNT) ? gMp.gamemode : 0;
+}
+static void LblCheats(void* ud, char* o, int n)
+{
+	(void)ud;
+	snprintf(o, n, "Allow cheats: < %s >", gMp.config.allowCheats[CheatsModeIdx()] ? "On" : "Off");
+}
+
 /* GAME MODE: the session's mode, cycled over the SELECTABLE registry entries only
  * (mp_mode.c). Today that is Take a Ride alone, so the row shows it and left/right
  * stays on it. Not saved to the config: the mode is a per-session choice, reset to
@@ -241,15 +256,19 @@ static int AdjGameMode(void* ud, int dir)
 }
 
 /* TIME: a timer mode's clock (Fox N Hounds: each player's; Car Bomb Tag: the shared
- * one), 1..5 minutes, default 3. Shown only while the selected mode has a clock, and
- * like the mode itself only taken before the match runs and never saved. */
+ * one), 0:30..10:00 in 15 s steps, saved per mode (Bomb 1:00, Fox 1:30, Cops n
+ * Robbers 2:00 by default). Shown only while the selected mode has a clock, and
+ * like the mode itself only taken before the match runs; the host's choice is that
+ * mode's saved default ([mp] round_seconds_<mode>). */
 static void LblModeTime(void* ud, char* o, int n)
 {
 	(void)ud;
-	/* Cops n Robbers: the clock is how long the getaway has to last (1..5 min) */
-	snprintf(o, n, "%s: < %d MIN >",
+	/* Cops n Robbers: the clock is how long the getaway has to last */
+	int s = MpSessionModeSeconds();
+
+	snprintf(o, n, "%s: < %d:%02d >",
 		MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_GETAWAY ? "Getaway time" : "Time",
-		MpSessionModeMinutes());
+		s / 60, s % 60);
 }
 
 static int AdjModeTime(void* ud, int dir)
@@ -262,17 +281,28 @@ static int AdjModeTime(void* ud, int dir)
 		return 1;
 
 	/* wraps, like the other cycle rows */
-	m = MpSessionModeMinutes() + (dir > 0 ? 1 : -1);
-	if (m < MP_MARK_MINUTES_MIN) m = MP_MARK_MINUTES_MAX;
-	if (m > MP_MARK_MINUTES_MAX) m = MP_MARK_MINUTES_MIN;
+	m = MpSessionModeSeconds() + (dir > 0 ? MP_MARK_SECONDS_STEP : -MP_MARK_SECONDS_STEP);
+	if (m < MP_MARK_SECONDS_MIN) m = MP_MARK_SECONDS_MAX;
+	if (m > MP_MARK_SECONDS_MAX) m = MP_MARK_SECONDS_MIN;
 
-	MpSetSessionModeMinutes(m);
+	MpSetSessionModeSeconds(m);
 	return 1;
 }
 
 static int AdjCops(void* ud, int dir)   { (void)ud; gMp.config.cops = (gMp.config.cops + dir + 2) & 1; MpConfigSave(); return 1; }
 static int AdjInvuln(void* ud, int dir) { (void)ud; gMp.config.invuln = (gMp.config.invuln + dir + 2) & 1; MpConfigSave(); return 1; }
 static int AdjImmune(void* ud, int dir) { (void)ud; gMp.config.immune = (gMp.config.immune + dir + 2) & 1; MpConfigSave(); return 1; }
+static int AdjCheats(void* ud, int dir)
+{
+	int* v = &gMp.config.allowCheats[CheatsModeIdx()];
+
+	(void)ud;
+	if (dir == 0)
+		return 1;
+	*v = !*v;
+	MpConfigSave();
+	return 1;
+}
 
 /* Wraps rather than stopping at the ends, so the row is a cycle and cannot be
  * walked off the end into a value the engine's tables do not have. */
@@ -356,9 +386,45 @@ static int ActModeMP(void* ud)
 	 * (SetVariable code 8); the host's START turns that into the session arena. */
 	MpSetMapShape(1, 0);
 
+	/* mp 0.25: Vegas has four maps (MP 2 and 3 are the cut ones, built by the
+	 * bake), and the stock list is game data with two buttons -- so Vegas gets
+	 * mp's own list instead. */
+	if ((MpGetGameLevel() & 3) == 2 && gMenuIdx[M_VEGAS_MAPS] >= 0)
+	{
+		jer_frontend_open(gMenuIdx[M_VEGAS_MAPS]);
+		return 1;
+	}
+
 	/* 35..38 are the per-city multiplayer level lists (35 = Chicago,
 	 * 36 = Havana, 37 = Las Vegas, 38 = Rio). */
 	jer_frontend_goto(35 + (MpGetGameLevel() & 3));
+	return 1;
+}
+
+/* The Vegas map list: an installed map sets the arena (and gSubGameNumber, which
+ * the confirm hook reads back) and continues the stock flow to time of day; a
+ * missing one says how to get it. */
+static void LblVegasMap(void* ud, char* o, int n)
+{
+	int arena = (int)(intptr_t)ud;
+
+	snprintf(o, n, "%s%s", MpArenaTitle(2, arena),
+		MpArenaInstalled(2, arena) ? "" : " (not installed)");
+}
+
+static int ActVegasMap(void* ud)
+{
+	int arena = (int)(intptr_t)ud;
+
+	if (!MpArenaInstalled(2, arena))
+	{
+		MpNotify("Run Bake (BAKE_D1_CARS) to build Vegas MP 2 and 3");
+		return 1;
+	}
+
+	MpSetMapShape(1, arena);
+	MpSetSubGame(arena);
+	jer_frontend_goto(3);		/* the stock flow: time of day */
 	return 1;
 }
 
@@ -585,12 +651,20 @@ typedef struct MP_TEXT_FIELD
 	int         secret;		/* draw as '*' (a password) */
 	int         address;	/* only what an address can hold */
 	const char* what;		/* for the log */
+	int         name;		/* a player name: printable ASCII and spaces, no leading space */
 } MP_TEXT_FIELD;
+
+/* Most characters a TYPED name takes: the server browser's name column shows 15. */
+#define MP_NAME_EDIT_MAX	15
 
 static MP_TEXT_FIELD gFieldManual  = { gManualIp, sizeof(gManualIp), MP_MANUAL_MAX - 1, M_MANUAL, 0, 1, "manual address" };
 static MP_TEXT_FIELD gFieldHostPw  = { gMp.config.hostPassword, sizeof(gMp.config.hostPassword), MP_PASSWORD_MAX, M_HOST_ACCESS, 1, 0, "host password" };
 static MP_TEXT_FIELD gFieldJoinPw  = { gMp.config.joinPassword, sizeof(gMp.config.joinPassword), MP_PASSWORD_MAX, M_MANUAL, 1, 0, "join password" };
+/* The player name, typed (JMP Options > Name). Edits gMp.config.playerName in
+ * place; Escape restores it, Enter / Cross again keeps and saves it. */
+static MP_TEXT_FIELD gFieldName    = { gMp.config.playerName, sizeof(gMp.config.playerName), MP_NAME_EDIT_MAX, M_JMP_OPTIONS, 0, 0, "player name", 1 };
 static MP_TEXT_FIELD* gField;		/* the field that is typing, NULL when none */
+static void MpNameCommitted(void);
 
 int MpUiManualEditing(void)
 {
@@ -627,6 +701,9 @@ void MpUiManualCommit(void)
 
 	if (f->secret)
 		MpConfigSave();		/* passwords persist ([mp] host_password / join_password) */
+
+	if (f == &gFieldName)
+		MpNameCommitted();	/* trims, never empty, saves [mp] player_name */
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx, "[mp] %s: %s\n", f->what,
@@ -677,7 +754,13 @@ void MpUiManualType(const char* text)
 	if (c == '\0' || (int)len >= f->max || len + 1 >= f->cap)
 		return;
 
-	if (f->address
+	if (f->name)
+	{
+		/* a name: any printable ASCII, spaces too, but not a leading space */
+		if (c < 32 || c > 126 || (c == ' ' && len == 0))
+			return;
+	}
+	else if (f->address
 		? !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
 		    c == '.' || c == '-' || c == ':' || c == '_')
 		: (c < 33 || c > 126))
@@ -795,6 +878,15 @@ static int ActNameDone(void* ud)
 	int n;
 	(void)ud;
 
+	/* The pad editor holds 10 letters. A longer TYPED name whose first 10 were not
+	 * touched here is kept whole, not cut to 10. */
+	if ((int)strlen(gMp.config.playerName) > 10 &&
+		strncmp(gNameEdit, gMp.config.playerName, 10) == 0)
+	{
+		jer_frontend_open(gMenuIdx[M_JMP_OPTIONS]);
+		return 1;
+	}
+
 	n = (int)strlen(gNameEdit);
 	while (n > 0 && gNameEdit[n - 1] == ' ')
 		gNameEdit[--n] = '\0';
@@ -805,8 +897,54 @@ static int ActNameDone(void* ud)
 	snprintf(gMp.config.playerName, sizeof(gMp.config.playerName), "%s", gNameEdit);
 	gMp.config.firstNameSet = 1;
 	MpConfigSave();
+
+	if (gMpCtx != NULL)
+		gMpCtx->jer_log(gMpCtx, "[mp] player name: %s\n", gMp.config.playerName);
+
 	jer_frontend_open(gMenuIdx[M_JMP_OPTIONS]);
 	return 1;
+}
+
+/* The typed Name row: "Name: <name>", "> Name: <name>_" while typing. */
+static void LblNameField(void* ud, char* o, int n)
+{
+	(void)ud;
+	MpFieldLabel(&gFieldName, "Name", "Player", o, n);
+}
+
+/* Cross: start typing, or keep what was typed (the second press is how a pad
+ * player leaves the field). */
+static int ActNameField(void* ud)
+{
+	(void)ud;
+
+	if (gField == &gFieldName)
+		MpUiManualCommit();
+	else
+		MpFieldBegin(&gFieldName);
+
+	return 1;
+}
+
+/* A typed name was kept: no trailing spaces, never empty, saved. The pad editor
+ * re-reads it the next time it opens. A running session keeps the name it joined
+ * with; the new one goes out on the next join. */
+static void MpNameCommitted(void)
+{
+	int n = (int)strlen(gMp.config.playerName);
+
+	while (n > 0 && gMp.config.playerName[n - 1] == ' ')
+		gMp.config.playerName[--n] = '\0';
+
+	if (gMp.config.playerName[0] == '\0')
+		snprintf(gMp.config.playerName, sizeof(gMp.config.playerName), "%s", "Player");
+
+	gMp.config.firstNameSet = 1;
+	gNameInit = 0;
+	MpConfigSave();
+
+	if (gMp.running)
+		MpNotify("Name saved - it shows from your next join");
 }
 
 /* ------------------------------------------------------------------ */
@@ -835,10 +973,8 @@ static JER_FE_ITEM kLanItems[] =
 };
 static const JER_FE_MENU kLanMenu = { "mp.lan", kLanItems, 3, NULL, NULL };
 
-/* What a friend needs to reach this host, and whether the Online list has it.
- * Read live on every layout from the UPnP worker and the advertise state. */
-static void LblHostAddr(void* ud, char* o, int n) { char l[8]; (void)ud; MpHostStatusLines(o, (size_t)n, l, sizeof(l), 1); }
-static void LblHostList(void* ud, char* o, int n) { char a[8]; (void)ud; MpHostStatusLines(a, sizeof(a), o, (size_t)n, 1); }
+/* (The Address / Online rows that used to head this menu are gone: the same two
+ * facts are the "Direct Connect" and UPnP lines drawn at the bottom of the screen.) */
 
 /* INTERMISSION: the round modes' wait between a round ending and the next one's
  * countdown, 3..30 s (default 8). The host's referee reads it at START; saved. */
@@ -861,11 +997,9 @@ static int AdjIntermission(void* ud, int dir)
  * then one row per page, then Continue. Every value on the pages is the host's
  * saved default for the next session (mp.ini). Submenu indices are wired in
  * MpResolveMenus. */
-#define MP_HOST_ROW_ROUNDS	3	/* kHostItems[3]: hidden for a mode with no rounds */
+#define MP_HOST_ROW_ROUNDS	1	/* kHostItems[1]: hidden for a mode with no rounds */
 static JER_FE_ITEM kHostItems[] =
 {
-	{ NULL, LblHostAddr, NULL, NULL, NULL, -1, 0 },
-	{ NULL, LblHostList, NULL, NULL, NULL, -1, 0 },
 	{ NULL, LblGameMode, NULL, NULL, AdjGameMode, -1, 0 },
 	{ "Round Settings", NULL, NULL, NULL, NULL, -1, 0 },
 	{ "Session Rules",  NULL, NULL, NULL, NULL, -1, 0 },
@@ -935,6 +1069,7 @@ static const JER_FE_ITEM kHostRuleItems[] =
 	{ NULL, LblCopDiff, NULL, NULL, AdjCopDiff, -1, 0 },
 	{ NULL, LblImmune,  NULL, NULL, AdjImmune,  -1, 0 },
 	{ NULL, LblInvuln,  NULL, NULL, AdjInvuln,  -1, 0 },
+	{ NULL, LblCheats,  NULL, NULL, AdjCheats,  -1, 0 },
 	{ "Back",           NULL, NULL, NULL, NULL, -1, 1 },
 };
 static const JER_FE_MENU kHostRuleMenu = { "mp.host.rules", kHostRuleItems,
@@ -1012,6 +1147,17 @@ static const JER_FE_ITEM kHostSetItems[] =
 };
 static const JER_FE_MENU kHostSetMenu = { "mp.mode", kHostSetItems, 3, NULL, NULL };
 
+static const JER_FE_ITEM kVegasMapItems[] =
+{
+	{ NULL, LblVegasMap, (void*)(intptr_t)0, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)1, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)2, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)3, ActVegasMap, NULL, -1, 0 },
+	{ "Back",            NULL, NULL, NULL, NULL, -1, 1 },
+};
+static const JER_FE_MENU kVegasMapMenu = { "mp.vegasmaps", kVegasMapItems,
+	(int)(sizeof(kVegasMapItems) / sizeof(kVegasMapItems[0])), NULL, NULL, "LAS VEGAS" };
+
 /* Frontend character picker. Like the carhacks car roster, it is a live cycle
  * row: left/right changes the stored choice, the label is rebuilt on every
  * layout, and the actual model import happens when a level can hold it (or
@@ -1051,8 +1197,13 @@ static int AdjPreferredCharacter(void* ud, int dir)
 	return 1;
 }
 
+static void LblNameField(void* ud, char* o, int n);
+static int  ActNameField(void* ud);
 static JER_FE_ITEM kJmpOptionsItems[] ={
-	{ "Change Name",    NULL, NULL, NULL,       NULL,       -1, 0 },
+	/* Name: Cross types it (keyboard), Enter/Cross keeps it, Escape undoes */
+	{ NULL, LblNameField, NULL, ActNameField, NULL, -1, 0 },
+	/* the pad-only editor: one row per letter, Left/Right cycles it */
+	{ "Change Name (pad)", NULL, NULL, NULL,  NULL,       -1, 0 },
 	{ NULL, LblPreferredCharacter, NULL, NULL, AdjPreferredCharacter, -1, 0 },
 	{ NULL, LblEnforce, NULL, NULL, AdjEnforce, -1,       0 },
 	{ NULL, LblStrict,  NULL, NULL, AdjStrict,  -1,       0 },
@@ -1061,7 +1212,7 @@ static JER_FE_ITEM kJmpOptionsItems[] ={
 	{ NULL, LblPort,    NULL, NULL, AdjPort,    -1,       0 },
 	{ "Back",           NULL, NULL, NULL,       NULL,      -1,     1 },
 };
-static const JER_FE_MENU kJmpOptionsMenu = { "mp.jmpoptions", kJmpOptionsItems, 8, NULL, NULL };
+static const JER_FE_MENU kJmpOptionsMenu = { "mp.jmpoptions", kJmpOptionsItems, 9, NULL, NULL };
 
 /* Resolve every mp menu by id and point the submenu rows at what they got. The
  * item arrays are written with -1 and wired HERE, because the registered index
@@ -1085,10 +1236,10 @@ static void MpResolveMenus(void)
 	kRootItems[2].submenu = gMenuIdx[M_JMP_OPTIONS];
 	kLanItems[0].submenu = gMenuIdx[M_GAMEMODE];	/* Host Game: pick the mode first */
 	kLanItems[1].submenu = gMenuIdx[M_JOIN];
-	kJmpOptionsItems[0].submenu = gMenuIdx[M_NAME];
-	kHostItems[3].submenu = gMenuIdx[M_HOST_ROUNDS];
-	kHostItems[4].submenu = gMenuIdx[M_HOST_RULES];
-	kHostItems[5].submenu = gMenuIdx[M_HOST_ACCESS];
+	kJmpOptionsItems[1].submenu = gMenuIdx[M_NAME];	/* row 0 is the typed Name field */
+	kHostItems[1].submenu = gMenuIdx[M_HOST_ROUNDS];
+	kHostItems[2].submenu = gMenuIdx[M_HOST_RULES];
+	kHostItems[3].submenu = gMenuIdx[M_HOST_ACCESS];
 	HostOnEnter(NULL);	/* gHostItems is a copy: refresh it with the wired rows */
 
 	gMenusResolved = 1;
@@ -1119,13 +1270,14 @@ static JER_FE_MENU gNameMenu = { "mp.name", gNameItems, 0, NULL, NULL };
 static JER_FE_ITEM gManualItems[4];
 static JER_FE_MENU gManualMenu = { "mp.manual", gManualItems, 0, NULL, NULL };
 static char gNameSlotLabel[10][24];
-static const char kAlpha[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.";
+static const char kAlpha[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
 
 static void JoinOnEnter(void* ud);
 static void LobbyOnEnter(void* ud);
 static void NameOnEnter(void* ud);
 static void ManualOnEnter(void* ud);
 static int  AdjNameChar(void* ud, int dir);
+static void LblNameSlot(void* ud, char* o, int n);
 
 static void JoinOnEnter(void* ud)
 {
@@ -1343,6 +1495,10 @@ static void NameOnEnter(void* ud)
 	int i, k = 0;
 	(void)ud;
 
+	/* Every entry starts from the SAVED name: an edit left with Back is dropped,
+	 * and a name changed elsewhere (the typed row, mp.ini) shows up here. */
+	gNameInit = 0;
+
 	if (!gNameInit)
 	{
 		int n = (int)strlen(gMp.config.playerName);
@@ -1361,8 +1517,11 @@ static void NameOnEnter(void* ud)
 	{
 		snprintf(gNameSlotLabel[k], sizeof(gNameSlotLabel[k]), "%d: < %c >", i + 1, gNameEdit[i]);
 
+		/* get_label, not a fixed label: Left/Right changes gNameEdit, and only a
+		 * get_label row is re-read every frame. With a fixed label the letter
+		 * changed but the row never showed it -- the "name input does nothing". */
 		gNameItems[k].label = gNameSlotLabel[k];
-		gNameItems[k].get_label = NULL;
+		gNameItems[k].get_label = LblNameSlot;
 		gNameItems[k].userdata = (void*)(intptr_t)i;
 		gNameItems[k].on_activate = NULL;
 		gNameItems[k].on_adjust = AdjNameChar;
@@ -1410,6 +1569,19 @@ static int AdjNameChar(void* ud, int dir)
 	i = (i + dir + n) % n;
 	gNameEdit[idx] = kAlpha[i];
 	return 1;
+}
+
+/* One letter row of the pad editor, read live from the edit buffer. */
+static void LblNameSlot(void* ud, char* o, int n)
+{
+	int idx = (int)(intptr_t)ud;
+
+	if (idx < 0 || idx > 9)
+	{
+		snprintf(o, n, "?");
+		return;
+	}
+	snprintf(o, n, "%d: < %c >", idx + 1, gNameEdit[idx] ? gNameEdit[idx] : ' ');
 }
 
 /* wire the dynamic on_enter callbacks (the menus are non-const statics) */
@@ -2683,6 +2855,7 @@ void MpUiInit(void)
 	jer_frontend_register_menu(&kHostRuleMenu);
 	jer_frontend_register_menu(&kHostAccessMenu);
 	jer_frontend_register_menu(&kHostSetMenu);
+	jer_frontend_register_menu(&kVegasMapMenu);
 	jer_frontend_register_menu(&gJoinMenu);
 	jer_frontend_register_menu(&gLobbyMenu);
 	jer_frontend_register_menu(&kJmpOptionsMenu);

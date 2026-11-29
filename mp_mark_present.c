@@ -46,7 +46,12 @@
 #define MP_CLUSTER_STEP		(MP_JOIN_CLEAR + 2800)	/* 4800 (was 3200, the join spawn's retry step):
 							 * Fox N Hounds / Car Bomb Tag rounds start 1.5x
 							 * further apart. Only MP_MODE_SPAWN_CLUSTER uses it. */
-#define MP_CLUSTER_TRIES_PER_FRAME	4
+#define MP_CLUSTER_TRIES_PER_FRAME	12	/* was 4: the cluster should be placed in the GET READY
+					 * second, not trickle into the digits */
+#define MP_CHASE_FRESH_FRAMES	12	/* a cop lines up once the getaway's state is this many frames
+					 * newer than our countdown start (was: wait for it to move 2000,
+					 * else 2 s -- measured: try 61, 60 frames into the count) */
+#define MP_CHASE_REPLACE_MAX	2	/* re-line-ups when the getaway lands after we did */
 #define MP_FOX_FADE_FRAMES	12	/* a colour fade, ~0.4 s at 30 fps */
 #define MP_FOX_OWN_Y		18	/* the own timer: under the title, over nothing */
 #define MP_FOX_SIDE_INSET	6	/* the side column's right edge: in from the SCREEN's
@@ -59,8 +64,9 @@
 #define MP_JOIN_WIDE_TRIES	8	/* centers probed inside the chosen region */
 #define MP_MARK_ARROW_SLOT	0	/* jer_arrow slot for the marked car */
 #define MP_MARK_PANEL_SLOT	5	/* jer_hud_panel slot for the clock */
-#define MP_MARK_RELAY_RADIUS	1800	/* host view of a reported contact: twice MP_HIT_RADIUS
-					 * (900, the contact code below), for two links' lag */
+#define MP_MARK_RELAY_RADIUS	1200	/* host view of a reported contact, centre to centre:
+					 * a car length plus room for two links' lag (mp 0.25;
+					 * was 1800, which passed the mark on near misses) */
 
 static unsigned gMpMarkRng;		/* host: the referee's random picks */
 
@@ -130,6 +136,11 @@ static int gMpClusterState;		/* 0 = not in a countdown, 1 = placing, 2 = done / 
 static unsigned gMpClusterFrom;		/* the frame this machine saw the countdown start */
 
 static int gMpClusterTries;
+
+/* where the getaway was when this machine's cop lined up behind it: if the
+ * getaway lands somewhere else after that (its placement took longer than its
+ * state took to get here), the cop lines up again, still before GO */
+static int gMpChaseLineX, gMpChaseLineZ, gMpChaseLineSet, gMpChaseReplaces;
 
 static unsigned MpMarkRand(void);
 static void MpMarkHostSync(void);
@@ -239,13 +250,15 @@ void MpHostMarkBegin(void)
 	gMpMarkMsAcc = 0;
 
 	MpMarkSetIntermissionMs(gMp.config.intermissionSec * 1000);	/* the host's lobby setting */
-	MpMarkReset(gMp.gamemode, MpSessionModeMinutes());
+	MpMarkResetSeconds(gMp.gamemode, MpSessionModeSeconds());
+	if (gMp.gamemode >= 0 && gMp.gamemode < MP_GAMEMODE_COUNT)
+		MpMarkSetRulePresets(gMp.config.respawnPreset[gMp.gamemode], gMp.config.swapPreset[gMp.gamemode]);
 	MpRoundHostSync();
 	MpMarkHostSync();
 
 	if (gMpCtx != NULL)
-		gMpCtx->jer_log(gMpCtx, "[mp] mark: %s, %d min - waiting for two players%s\n",
-			MpModeName(gMp.gamemode), MpMarkMinutes(),
+		gMpCtx->jer_log(gMpCtx, "[mp] mark: %s, %d s - waiting for two players%s\n",
+			MpModeName(gMp.gamemode), MpMarkSeconds(),
 			MpModeWantsCountdown(gMp.gamemode) ? " with a car each, then a countdown" : "");
 
 	MpHostSendMark(-1);
@@ -307,6 +320,60 @@ void MpHostMarkTick(void)
 		(gMp.frame % ((MpMarkPhase() == MP_MARK_PHASE_LIVE || MpMarkPhase() == MP_MARK_PHASE_COUNTDOWN)
 			? 30 : 120)) == 0)
 		MpHostSendMark(-1);
+}
+
+int MpHostMarkForceEnd(void)
+{
+	int wasLive, ev;
+
+	if (!MpIsHost() || !MpModeUsesTimer(gMp.gamemode))
+		return 0;
+
+	wasLive = (MpMarkPhase() == MP_MARK_PHASE_LIVE);
+	ev = MpMarkForceEnd();
+	if (!(ev & MP_MARK_EV_END))
+		return 0;
+
+	if (wasLive)
+		MpHostCnrFlush();
+	gMpCnrPending = 0;
+	gMpCnrEscapeMs = 0;
+	MpRoundEnd();
+	MpHostSendMark(-1);
+	MpHostSendRound(-1);
+	return 1;
+}
+
+int MpHostMarkForceRestart(void)
+{
+	int ev;
+
+	if (!MpIsHost())
+		return 0;
+
+	if (!MpModeUsesTimer(gMp.gamemode))
+	{
+		MpRoundHostSync();
+		MpRoundBegin(gMp.gamemode);
+		MpHostSendRound(-1);
+		return 1;
+	}
+
+	MpMarkHostSync();
+	gMpCnrPending = 0;
+	gMpCnrEscapeMs = 0;
+	gMpClusterState = 0;
+	ev = MpMarkForceRestart(MpMarkRand());
+
+	if (ev & MP_MARK_EV_BEGIN)
+	{
+		MpRoundHostSync();
+		MpRoundBegin(gMp.gamemode);
+		MpHostSendRound(-1);
+	}
+
+	MpHostSendMark(-1);
+	return 1;
 }
 
 /* Host: a contact between players `a` and `b`. Our own (`a` is us) comes from the
@@ -772,8 +839,12 @@ static void MpMarkGlowFor(int marked, int myId, int bomb)
 	MP_PLAYER* mp = (marked >= 0) ? MpGetPlayer(marked) : NULL;
 	int on, r, g, b;
 
+	/* drawable is a question about the car's MODEL slot, not its car_data index: it
+	 * used to be asked of the car's index, so the marked player's glow came and went
+	 * with whichever resident model happened to share that number */
 	if (mp == NULL || mp->carId < 0 || mp->carId >= MAX_CARS ||
-	    !JerCarSlotDrawable(mp->carId))
+	    car_data[mp->carId].controlType == CONTROL_TYPE_NONE ||
+	    !JerCarSlotDrawable(car_data[mp->carId].ap.model))
 	{
 		jer_carglow_clear();
 		return;
@@ -1037,6 +1108,8 @@ void MpMarkPresentTick(void)
 			gMpClusterState = 1;
 			gMpClusterFrom = gMp.frame;
 			gMpClusterTries = 0;
+			gMpChaseLineSet = 0;
+			gMpChaseReplaces = 0;
 			MpMarkRoundReset();
 
 			/* the car of the role this player has this round (role-car modes) */
@@ -1063,6 +1136,37 @@ void MpMarkPresentTick(void)
 					gMpChaseFromX = car_data[gp->carId].hd.where.t[0];
 					gMpChaseFromZ = car_data[gp->carId].hd.where.t[2];
 					gMpChaseFromSet = 1;
+				}
+			}
+		}
+
+		/* a cop already lined up, and the getaway has since landed far from where
+		 * it was then: line up again behind where it is now */
+		if (chase && gMpClusterState == 2 && gMpChaseLineSet && marked != myId &&
+			gMpChaseReplaces < MP_CHASE_REPLACE_MAX)
+		{
+			MP_PLAYER* gp = MpGetPlayer(marked);
+
+			if (gp != NULL && gp->carId >= 0 && gp->carId < MAX_CARS &&
+				car_data[gp->carId].controlType != CONTROL_TYPE_NONE)
+			{
+				long long dx = (long long)car_data[gp->carId].hd.where.t[0] - gMpChaseLineX;
+				long long dz = (long long)car_data[gp->carId].hd.where.t[2] - gMpChaseLineZ;
+
+				if (dx * dx + dz * dz > (long long)(2 * MP_CHASE_MOVED) * (2 * MP_CHASE_MOVED))
+				{
+					gMpChaseReplaces++;
+					gMpChaseLineSet = 0;
+					gMpChaseFromX = gMpChaseLineX;	/* "has it moved?" is answered: yes */
+					gMpChaseFromZ = gMpChaseLineZ;
+					gMpChaseFromSet = 1;
+					gMpClusterState = 1;
+					gMpClusterFrom = gMp.frame;
+					gMpClusterTries = 0;
+
+					if (gMpCtx != NULL)
+						gMpCtx->jer_log(gMpCtx, "[mp] chase start: the getaway landed after we lined up - lining up again (%d)\n",
+							gMpChaseReplaces);
 				}
 			}
 		}
@@ -1098,11 +1202,12 @@ void MpMarkPresentTick(void)
 	}
 	else if (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_GETAWAY)
 	{
-		/* one clock; the cops' damage meter beside it */
+		/* one clock. The suspect's damage is the corner bar's job: it used to be
+		 * printed here as well ("DMG 40%") and under the clock ("DAMAGE 40%"), a
+		 * third copy of what the bar already shows. */
 		ms = MpMarkClockMs(-1, since);
-		snprintf(text, sizeof(text), "%s %d:%02d DMG %d%%", marked == myId ? "GETAWAY" : "COP",
-			(ms + 999) / 1000 / 60, (ms + 999) / 1000 % 60,
-			MpMarkHeat() * 100 / MP_MARK_CNR_BUST_POINTS);
+		snprintf(text, sizeof(text), "%s %d:%02d", marked == myId ? "GETAWAY" : "COP",
+			(ms + 999) / 1000 / 60, (ms + 999) / 1000 % 60);
 	}
 	else if (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_SHARED)
 	{
@@ -1208,7 +1313,7 @@ void MpMarkPresentTick(void)
 		if (bombKind && live && markedCar != NULL)
 		{
 			int rem = MpMarkClockMs(-1, since);
-			int full = gMp.modeMinutes * 60 * 1000;
+			int full = MpMarkSeconds() * 1000;	/* the host's time, from the wire */
 
 			if (full < 15000)
 				full = 15000;
@@ -1342,9 +1447,7 @@ static void MpFoxHudBuild(int phase, int marked, int myId, int since)
 		gMpFoxHud.marked = marked;
 		memset(gMpFoxHud.ms, 0xff, sizeof(gMpFoxHud.ms));	/* no side column */
 
-		if (kind == MP_MODE_TIMER_GETAWAY)
-			snprintf(gMpFoxHud.sub, sizeof(gMpFoxHud.sub), "DAMAGE %d%%",
-				MpMarkHeat() * 100 / MP_MARK_CNR_BUST_POINTS);
+		/* (no "DAMAGE n%" line under the clock any more: see the clock text) */
 
 		gMpFoxHud.title = marked >= 0 && (live || phase == MP_MARK_PHASE_COUNTDOWN);
 
@@ -1652,6 +1755,27 @@ static void MpMarkClusterTick(void)
 			return;
 		}
 
+		/* NO ROAD NEAR WHERE THE ANCHOR ENDED THE LAST ROUND -- off the edge of an
+		 * arena (Ghost Town), in a field, in the water. The level's own start is a
+		 * road by construction: start the cluster there instead of "where it is",
+		 * which is how the whole lobby used to begin a round out of bounds. */
+		if (PlayerStartInfo[0] != NULL)
+		{
+			int sx = PlayerStartInfo[0]->position.vx;
+			int sz = PlayerStartInfo[0]->position.vz;
+
+			if (gMpClusterTries == 1)
+				MpWarpStreamTo(sx, sz);
+
+			if (MpFindRoadSpotNear(sx, 0, sz, -1, &x, &z, &dir, &ring) &&
+				MpClusterPlace(me, cp, x, z, dir >= 0 ? dir : PlayerStartInfo[0]->rotation, me->id,
+					"anchor, no road near its car - the level start"))
+			{
+				gMpClusterState = 2;
+				return;
+			}
+		}
+
 		if (gMp.frame - gMpClusterFrom >= (unsigned)MP_CLUSTER_GIVEUP_FRAMES)
 		{
 			if (gMpCtx != NULL)
@@ -1847,9 +1971,14 @@ static void MpMarkChaseTick(void)
 		mx = (long long)gx - gMpChaseFromX;
 		mz = (long long)gz - gMpChaseFromZ;
 
+		/* the getaway has not landed yet (on this machine): wait for it to move, or
+		 * for a state of its that is clearly from after the count began (it places
+		 * on its first countdown frame; a landing nearby moves it less than 2000) */
 		if (mx * mx + mz * mz < (long long)MP_CHASE_MOVED * MP_CHASE_MOVED &&
-			gMp.frame - gMpClusterFrom < (unsigned)MP_CHASE_WAIT_FRAMES)
-			return;		/* the getaway has not landed yet (on this machine) */
+			gMp.frame - gMpClusterFrom < (unsigned)MP_CHASE_WAIT_FRAMES &&
+			!(gp->lastStateFrame != 0 &&
+			  (long)(gp->lastStateFrame - gMpClusterFrom) >= MP_CHASE_FRESH_FRAMES))
+			return;
 
 		for (id = 0; id < me->id && id < MP_MAX_PLAYERS; id++)
 			if (id != marked && MpMarkPresent(id))
@@ -1905,6 +2034,9 @@ static void MpMarkChaseTick(void)
 			{
 				if (MpClusterPlace(me, cp, x, z, h, marked, "cop, behind the getaway"))
 				{
+					gMpChaseLineX = gx;
+					gMpChaseLineZ = gz;
+					gMpChaseLineSet = 1;
 					if (gMpCtx != NULL)
 						gMpCtx->jer_log(gMpCtx, "[mp] chase start: player %d is %d units behind the getaway (rank %d, wanted %d)\n",
 							me->id, walked, rank, want);
@@ -1930,6 +2062,9 @@ static void MpMarkChaseTick(void)
 				MpClusterPlace(me, cp, x, z, MpChaseHeading(x, z, gc->hd.direction & 0xfff), marked,
 					"cop, near the road behind the getaway"))
 			{
+				gMpChaseLineX = gx;
+				gMpChaseLineZ = gz;
+				gMpChaseLineSet = 1;
 				gMpClusterState = 2;
 				return;
 			}

@@ -57,7 +57,8 @@ static const MP_MODE_DESC kModes[] =
 		0,			/* keepScore */
 		0, { { NULL, 0 } }, 0, 0,	/* no role cars */
 		MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) |	/* respawnHold: nobody respawns at */
-			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN)	/* the end or into the count */
+			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN),	/* the end or into the count */
+		MP_MODE_RESPAWN_P_ROUND, MP_MODE_SWAP_P_ROUND, 0, 0	/* shared presets: the same rules */
 	},
 	{
 		MP_GAMEMODE_BOMBTAG,	/* id */
@@ -80,7 +81,8 @@ static const MP_MODE_DESC kModes[] =
 		0,			/* keepScore */
 		0, { { NULL, 0 } }, 0, 0,	/* no role cars */
 		MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) |	/* respawnHold: nobody respawns at */
-			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN)	/* the end or into the count */
+			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN),	/* the end or into the count */
+		MP_MODE_RESPAWN_P_ROUND, MP_MODE_SWAP_P_ROUND, 0, 0	/* shared presets: the same rules */
 	},
 	{
 		MP_GAMEMODE_COPSROBBERS,	/* id */
@@ -109,9 +111,32 @@ static const MP_MODE_DESC kModes[] =
 		1,			/* roleSlotMarked: the getaway drives the getaway car */
 		0,			/* roleSlotOther: every cop the patrol car */
 		MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) |	/* respawnHold: nobody respawns at */
-			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN)	/* the end or into the count */
+			MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN),	/* the end or into the count */
+		MP_MODE_RESPAWN_P_ROUND, MP_MODE_SWAP_P_ROUND, 0, 0	/* shared presets: the same rules */
 	},
 };
+
+/* SHARED RESPAWN PRESETS. Index = MP_MODE_RESPAWN_P_*. hold = MP_MARK_PHASE_* bits. */
+#define MP_HOLD_ROUND	(MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_ENDED) | MP_MODE_RESPAWN_HOLD_BIT(MP_MARK_PHASE_COUNTDOWN))
+
+typedef struct MP_RESPAWN_RULE
+{
+	const char* name;
+	int policy, delayFrames, hold;
+} MP_RESPAWN_RULE;
+
+static const MP_RESPAWN_RULE kRespawnPresets[MP_MODE_RESPAWN_P_COUNT] =
+{
+	{ "",        MP_MODE_RESPAWN_INSTANT, 0,   0 },
+	{ "free",    MP_MODE_RESPAWN_INSTANT, 0,   0 },
+	{ "round",   MP_MODE_RESPAWN_INSTANT, 0,   MP_HOLD_ROUND },
+	{ "delay",   MP_MODE_RESPAWN_DELAY,   150, MP_HOLD_ROUND },	/* 5 s at 30 fps */
+	{ "between", MP_MODE_RESPAWN_NONE,    0,   MP_HOLD_ROUND }
+};
+
+static const char* const kSwapPresetNames[MP_MODE_SWAP_P_COUNT] = { "", "round", "free", "locked" };
+
+static int gRulePresetRespawn, gRulePresetSwap;	/* the match's forced presets, 0 = none */
 
 #define MP_MODE_ROWS	((int)(sizeof(kModes) / sizeof(kModes[0])))
 
@@ -203,16 +228,123 @@ const char* MpModeDisplayName(int id)
 	return d != NULL ? d->name : "-";
 }
 
+/* The respawn rules in force: the match's forced preset, else the mode's preset with its
+ * flag overrides, else the descriptor's own fields. */
+static void MpModeRespawnRule(int mode, int* policy, int* delay, int* hold)
+{
+	const MP_MODE_DESC* d = MpModeBehaviour(mode);
+	int p = gRulePresetRespawn != 0 ? gRulePresetRespawn : d->respawnPreset;
+	int ovr = gRulePresetRespawn != 0 ? 0 : d->ruleOverrides;
+
+	*policy = d->respawn;
+	*delay = d->respawnDelayFrames;
+	*hold = d->respawnHold;
+
+	if (p > 0 && p < MP_MODE_RESPAWN_P_COUNT)
+	{
+		*policy = kRespawnPresets[p].policy;
+		*delay = kRespawnPresets[p].delayFrames;
+		*hold = kRespawnPresets[p].hold;
+	}
+
+	if (ovr & MP_MODE_OVR_RESPAWN) *policy = d->respawn;
+	if (ovr & MP_MODE_OVR_DELAY) *delay = d->respawnDelayFrames;
+	if (ovr & MP_MODE_OVR_HOLD) *hold = d->respawnHold;
+}
+
+void MpModeSetRulePresets(int respawnPreset, int swapPreset)
+{
+	gRulePresetRespawn = (respawnPreset > 0 && respawnPreset < MP_MODE_RESPAWN_P_COUNT) ? respawnPreset : 0;
+	gRulePresetSwap = (swapPreset > 0 && swapPreset < MP_MODE_SWAP_P_COUNT) ? swapPreset : 0;
+}
+
+static int MpModeNameIs(const char* name, const char* want)
+{
+	const char* a = name;
+	const char* b = want;
+
+	while (*a != '\0' && *b != '\0')
+	{
+		char ca = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a;
+
+		if (ca != *b)
+			return 0;
+		a++;
+		b++;
+	}
+
+	return *a == '\0' && *b == '\0';
+}
+
+int MpModeRespawnPresetByName(const char* name)
+{
+	int i;
+
+	if (name == NULL)
+		return 0;
+
+	for (i = 1; i < MP_MODE_RESPAWN_P_COUNT; i++)
+		if (MpModeNameIs(name, kRespawnPresets[i].name))
+			return i;
+
+	if (MpModeNameIs(name, "none") || MpModeNameIs(name, "out"))
+		return MP_MODE_RESPAWN_P_BETWEEN;
+
+	return 0;
+}
+
+int MpModeSwapPresetByName(const char* name)
+{
+	int i;
+
+	if (name == NULL)
+		return 0;
+
+	for (i = 1; i < MP_MODE_SWAP_P_COUNT; i++)
+		if (MpModeNameIs(name, kSwapPresetNames[i]))
+			return i;
+
+	return 0;
+}
+
+const char* MpModeRespawnPresetName(int preset)
+{
+	return (preset > 0 && preset < MP_MODE_RESPAWN_P_COUNT) ? kRespawnPresets[preset].name : "";
+}
+
+const char* MpModeSwapPresetName(int preset)
+{
+	return (preset > 0 && preset < MP_MODE_SWAP_P_COUNT) ? kSwapPresetNames[preset] : "";
+}
+
+int MpModeCarSwapPolicy(int mode)
+{
+	const MP_MODE_DESC* d = MpModeBehaviour(mode);
+	int p = gRulePresetSwap != 0 ? gRulePresetSwap : d->swapPreset;
+
+	if (gRulePresetSwap == 0 && (d->ruleOverrides & MP_MODE_OVR_SWAP))
+		return d->carSwap;
+
+	if (p > 0 && p < MP_MODE_SWAP_P_COUNT)
+		return p - 1;	/* MP_MODE_SWAP_P_x = MP_MODE_SWAP_x + 1 */
+
+	return d->carChangeLocked ? MP_MODE_SWAP_LOCKED : MP_MODE_SWAP_ROUND;
+}
+
 int MpModeRespawnPolicy(int mode)
 {
-	return MpModeBehaviour(mode)->respawn;
+	int policy, delay, hold;
+
+	MpModeRespawnRule(mode, &policy, &delay, &hold);
+	return policy;
 }
 
 int MpModeRespawnDelayFrames(int mode)
 {
-	const MP_MODE_DESC* d = MpModeBehaviour(mode);
+	int policy, delay, hold;
 
-	return d->respawn == MP_MODE_RESPAWN_DELAY && d->respawnDelayFrames > 0 ? d->respawnDelayFrames : 0;
+	MpModeRespawnRule(mode, &policy, &delay, &hold);
+	return policy == MP_MODE_RESPAWN_DELAY && delay > 0 ? delay : 0;
 }
 
 int MpModeLateJoinPolicy(int mode)
@@ -290,7 +422,12 @@ int MpModeRespawnHeld(int mode, int phase)
 	if (phase < 0 || phase > 30)
 		return 0;
 
-	return (MpModeBehaviour(mode)->respawnHold & MP_MODE_RESPAWN_HOLD_BIT(phase)) ? 1 : 0;
+	{
+		int policy, delay, hold;
+
+		MpModeRespawnRule(mode, &policy, &delay, &hold);
+		return (hold & MP_MODE_RESPAWN_HOLD_BIT(phase)) ? 1 : 0;
+	}
 }
 
 int MpModeRoleSlotCount(int mode)
@@ -369,9 +506,7 @@ int MpModeAllowsCheats(int mode)
 
 const char* MpModeCarChangeRefusal(int mode, int roundRunning)
 {
-	const MP_MODE_DESC* d = MpModeBehaviour(mode);
-
-	if (d->carChangeLocked && roundRunning)
+	if (MpModeCarSwapPolicy(mode) == MP_MODE_SWAP_LOCKED && roundRunning)
 		return "this game mode locks the car while a round is running";
 
 	return NULL;

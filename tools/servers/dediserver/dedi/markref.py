@@ -76,6 +76,18 @@ def clamp_minutes(minutes):
     return max(m.MARK_MINUTES_MIN, min(m.MARK_MINUTES_MAX, int(minutes)))
 
 
+def clamp_seconds(seconds):
+    """MpMarkClampSeconds: 30..600 (mp 0.25)."""
+    return max(m.MARK_SECONDS_MIN, min(m.MARK_SECONDS_MAX, int(seconds)))
+
+
+def default_seconds(gamemode):
+    """MpMarkDefaultSeconds: Car Bomb Tag 60, Fox n Hounds 90, Cops n Robbers 120,
+    anything else 180."""
+    return {m.GAMEMODE_BOMBTAG: 60, m.GAMEMODE_FOXHOUNDS: 90,
+            m.GAMEMODE_COPSROBBERS: 120}.get(int(gamemode), m.MARK_MINUTES_DEFAULT * 60)
+
+
 def _ds(ms):
     """Deciseconds, rounded UP (0:00 only when it really is), u16."""
     if ms <= 0:
@@ -84,14 +96,29 @@ def _ds(ms):
 
 
 class MarkReferee:
-    def __init__(self, gamemode=0, minutes=m.MARK_MINUTES_DEFAULT, intermission_s=None):
+    def __init__(self, gamemode=0, minutes=m.MARK_MINUTES_DEFAULT, intermission_s=None, seconds=None):
         # ENDED -> the next round, in ms. Configurable (dedi "intermission_s");
         # kept across reset() so a new mode keeps the server's setting.
         self.intermission_total_ms = (clamp_intermission_s(intermission_s) * 1000
                                       if intermission_s is not None else INTERMISSION_MS)
-        self.reset(gamemode, minutes)
+        # mp 0.25: forced shared respawn / car-swap presets (MpMarkSetRulePresets); 0 = the
+        # mode's own. Kept across reset() like the exit rule: the server's word.
+        self.resp_preset = 0
+        self.swap_preset = 0
+        self.reset(gamemode, minutes, seconds)
 
-    def reset(self, gamemode, minutes):
+    def set_rule_presets(self, respawn_preset, swap_preset):
+        """MpMarkSetRulePresets: ids from mp_test.RESPAWN_PRESETS / SWAP_PRESETS."""
+        r = int(respawn_preset or 0)
+        s = int(swap_preset or 0)
+        r = r if 0 < r <= 4 else 0
+        s = s if 0 < s <= 3 else 0
+        if (r, s) != (self.resp_preset, self.swap_preset):
+            self.resp_preset, self.swap_preset = r, s
+            self.revision += 1
+
+    def reset(self, gamemode, minutes, seconds=None):
+        """`seconds` (mp 0.25) wins over `minutes` when given."""
         self.gamemode = int(gamemode)
         self.timer = m.mode_timer(self.gamemode)
         self.wait_min = m.mode_wait_min(self.gamemode)
@@ -100,7 +127,9 @@ class MarkReferee:
         self.round_sec = m.mode_round_countdown(self.gamemode)
         self.first_map = bool(m.mode_has_pre_game(self.gamemode))  # a reset is a map load
         self.phase = m.MARK_PHASE_WAITING
-        self.minutes = clamp_minutes(minutes)
+        self.seconds = (clamp_seconds(seconds) if seconds is not None
+                        else clamp_minutes(minutes) * 60)
+        self.minutes = (self.seconds + 59) // 60   # an older peer's display
         self.marked = -1
         self.winner = -1
         self.seq = 0
@@ -149,7 +178,7 @@ class MarkReferee:
         return -1
 
     def _full_ms(self):
-        return self.minutes * 60 * 1000
+        return self.seconds * 1000
 
     def _in(self, pid):
         return pid in self.present and not self.bench.get(pid, 0)
@@ -482,6 +511,46 @@ class MarkReferee:
             return self._marked_gone(rnd, m.MARK_END_BUST)
         return 0
 
+    def force_end(self):
+        """MpMarkForceEnd: end a LIVE or COUNTDOWN round now (void)."""
+        if not self.active or self.phase not in (m.MARK_PHASE_LIVE, m.MARK_PHASE_COUNTDOWN):
+            return 0
+        if self.timer != m.MODE_TIMER_GETAWAY:
+            self.marked = -1
+        self.countdown_ms = 0
+        self.countdown_total_ms = 0
+        self.countdown_first = False
+        self._end(-1, m.MARK_END_VOID)
+        return EV_END
+
+    def force_restart(self, rnd=0):
+        """MpMarkForceRestart: restart the round now (COUNTDOWN if startable, else WAITING)."""
+        if not self.active:
+            return 0
+        self.first_map = False
+        self.countdown_ms = 0
+        self.countdown_total_ms = 0
+        self.countdown_first = False
+        self.intermission_ms = 0
+        self.heat = 0
+        self.winner = -1
+        self.end_reason = m.MARK_END_NONE
+        self.dmg_live = False
+        self.dmg_last = 0
+        self.dmg_acc = 0
+        self.last_cop = -1
+        self.last_cop_ms = 0
+        self.drive_acc = 0
+        self.hit_until = {}
+        if self._startable():
+            return self._start(rnd)
+        self.phase = m.MARK_PHASE_WAITING
+        self.marked = -1
+        self.seq = (self.seq + 1) & 0xFFFF
+        self._fresh_clocks()
+        self.revision += 1
+        return 0
+
     def in_round(self, pid):
         return self._in(pid)
 
@@ -491,6 +560,7 @@ class MarkReferee:
     def to_bytes(self):
         end = self.end_reason if self.phase == m.MARK_PHASE_ENDED else m.MARK_END_NONE
         flags = m.MARK_F_DAMAGE if (self.timer == m.MODE_TIMER_GETAWAY and self.dmg_live) else 0
+        flags |= (self.resp_preset << m.MARK_F_RESP_SHIFT) | (self.swap_preset << m.MARK_F_SWAP_SHIFT)
         if self.timer == m.MODE_TIMER_GETAWAY:   # the getaway's row carries the heat meter
             rows = [(pid, self.heat if pid == self.marked else 0, self._flags(pid))
                     for pid in sorted(self.present)]
@@ -499,4 +569,4 @@ class MarkReferee:
                     for pid in sorted(self.present)]
         return m.build_mark(self.gamemode, self.phase, self.marked, self.winner, self.minutes,
                             self.seq, _ds(self.shared_ms), rows, _ds(self.countdown_ms),
-                            end, flags)
+                            end, flags, self.seconds)

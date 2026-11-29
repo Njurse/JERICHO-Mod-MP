@@ -335,8 +335,47 @@ static void CheckLobby(void)
 	CHECK(MpModeNextSelectable(200, 1) == MP_GAMEMODE_TAKEADRIDE);	/* unknown -> a selectable one */
 }
 
+/* mp 0.25: the shared respawn / car-swap presets. The round modes' own preset must give
+ * what their fields always said; a forced preset replaces it and clears again. */
+static void CheckRulePresets(void)
+{
+	int gm;
+
+	for (gm = MP_GAMEMODE_FOXHOUNDS; gm <= MP_GAMEMODE_COPSROBBERS; gm++)
+	{
+		const MP_MODE_DESC* d = MpModeFind(gm);
+
+		CHECK(MpModeRespawnPolicy(gm) == d->respawn);
+		CHECK(MpModeRespawnDelayFrames(gm) == 0);
+		CHECK(MpModeRespawnHeld(gm, MP_MARK_PHASE_ENDED) && MpModeRespawnHeld(gm, MP_MARK_PHASE_COUNTDOWN));
+		CHECK(!MpModeRespawnHeld(gm, MP_MARK_PHASE_LIVE) && !MpModeRespawnHeld(gm, MP_MARK_PHASE_WAITING));
+		CHECK(MpModeCarSwapPolicy(gm) == MP_MODE_SWAP_ROUND);
+		CHECK(MpModeCarChangeRefusal(gm, 1) == NULL);
+	}
+	CHECK(MpModeCarSwapPolicy(MP_GAMEMODE_TAKEADRIDE) == MP_MODE_SWAP_ROUND);	/* cheats gate it, as before */
+
+	MpModeSetRulePresets(MP_MODE_RESPAWN_P_FREE, MP_MODE_SWAP_P_LOCKED);
+	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_COPSROBBERS) == MP_MODE_RESPAWN_INSTANT);
+	CHECK(!MpModeRespawnHeld(MP_GAMEMODE_COPSROBBERS, MP_MARK_PHASE_ENDED));
+	CHECK(MpModeCarChangeRefusal(MP_GAMEMODE_COPSROBBERS, 1) != NULL && MpModeCarChangeRefusal(MP_GAMEMODE_COPSROBBERS, 0) == NULL);
+
+	MpModeSetRulePresets(MP_MODE_RESPAWN_P_DELAY, MP_MODE_SWAP_P_FREE);
+	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_BOMBTAG) == MP_MODE_RESPAWN_DELAY && MpModeRespawnDelayFrames(MP_GAMEMODE_BOMBTAG) == 150);
+	CHECK(MpModeCarSwapPolicy(MP_GAMEMODE_BOMBTAG) == MP_MODE_SWAP_FREE);
+
+	MpModeSetRulePresets(MP_MODE_RESPAWN_P_BETWEEN, 0);
+	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_FOXHOUNDS) == MP_MODE_RESPAWN_NONE);
+
+	MpModeSetRulePresets(0, 0);
+	CHECK(MpModeRespawnPolicy(MP_GAMEMODE_FOXHOUNDS) == MP_MODE_RESPAWN_INSTANT);
+
+	CHECK(MpModeRespawnPresetByName("Free") == MP_MODE_RESPAWN_P_FREE && MpModeRespawnPresetByName("out") == MP_MODE_RESPAWN_P_BETWEEN);
+	CHECK(MpModeRespawnPresetByName("bogus") == 0 && MpModeSwapPresetByName("locked") == MP_MODE_SWAP_P_LOCKED);
+}
+
 int main(void)
 {
+	CheckRulePresets();
 	CheckTakeARideDescriptor();
 	CheckRespawnHold();
 	CheckTable();
