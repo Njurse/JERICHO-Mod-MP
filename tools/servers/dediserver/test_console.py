@@ -167,7 +167,10 @@ def main():
     hit = m.HIT.pack(6, 0, 10, 0, -10, 0, 0, 0, 0)
     check("a bump is routed to its target", relay.hit(server, pairs[4][0], 4, hit) == 6)
     r6 = got(6, 1.0)
-    check("the target got the bump verbatim", r6 == (m.TAG["hit"], hit), repr(r6))
+    # verbatim except MP_HIT.fromPlayer (byte 2), stamped with the sender (4) + 1:
+    # the receiver's only link is the server, so this is how it knows who bumped it
+    hit_from4 = hit[:2] + bytes([5]) + hit[3:]
+    check("the target got the bump, stamped with the bumper", r6 == (m.TAG["hit"], hit_from4), repr(r6))
     check("nobody else got it", got(5) is None and got(4) is None)
     check("a bump aimed at yourself is dropped", relay.hit(server, pairs[4][0], 4, m.HIT.pack(4, 0, 1, 1, 1, 0, 0, 0, 0)) is None)
     check("a short bump is dropped", relay.hit(server, pairs[4][0], 4, hit[:8]) is None)
@@ -179,7 +182,13 @@ def main():
     check("band maths matches the game", relay.traffic_band(5, 7) == (25, 25) and relay.traffic_band(6, 7) == (26, 31))
     thit = m.HIT.pack(26, m.HIT_F_TRAFFIC, 1, 2, 3, 0, 0, 0, 0)
     check("a traffic bump goes to the slot's owner", relay.hit(server, pairs[4][0], 4, thit) == 6)
-    check("the owner got it", got(6, 1.0) == (m.TAG["hit"], thit))
+    check("the owner got it, stamped with the bumper",
+          got(6, 1.0) == (m.TAG["hit"], thit[:2] + bytes([5]) + thit[3:]))
+    forged = m.HIT.pack(6, 0, 10, 0, -10, 0, 0, 0, 0)
+    forged = forged[:2] + bytes([3]) + forged[3:]       # claims to be player 2
+    relay.hit(server, pairs[4][0], 4, forged)
+    check("a forged bumper id is overwritten from the connection",
+          got(6, 1.0) == (m.TAG["hit"], hit_from4))
     check("a bump on a slot no client spawns into is dropped",
           relay.hit(server, pairs[4][0], 4, m.HIT.pack(25, m.HIT_F_TRAFFIC, 1, 2, 3, 0, 0, 0, 0)) is None)
 

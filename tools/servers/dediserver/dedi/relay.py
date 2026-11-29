@@ -42,6 +42,9 @@ def traffic_slot_owner(server, slot):
     return -1
 
 
+HIT_FROM_OFFSET = 2    # mp_proto.h MP_HIT.fromPlayer: player id + 1, 0 = not said
+
+
 def _conn_of(server, pid):
     with server.lock:
         for c, info in server.clients.items():
@@ -63,8 +66,14 @@ def hit(server, conn, pid, payload):
     dest = _conn_of(server, target) if target >= 0 else None
     if dest is None or dest is conn:
         return None
+    # MP_HIT.fromPlayer (byte 2): the bumper, STAMPED from the connection as the
+    # in-game host does. The receiver's only link is to this server, so without
+    # it every bump looked like the phantom player 0's: the "our engine has it"
+    # check missed (a double hit) and the distance check measured the wrong car.
+    frame = bytearray(payload[:m.HIT.size])
+    frame[HIT_FROM_OFFSET] = (pid + 1) & 0xFF if 0 <= pid < m.MAX_PLAYERS else 0
     try:
-        server.send_to(dest, m.TAG["hit"], payload)
+        server.send_to(dest, m.TAG["hit"], bytes(frame))
     except OSError:
         return None
     return target

@@ -795,12 +795,6 @@ class Dedicated:
                 return i
         return None
 
-    def carstate_union(self, frame):
-        with self.lock:
-            rows = list(self.cars.items())
-        hdr = m.CARSTATE.pack(frame & 0xFFFFFFFF, len(rows), 0, 0, 0)
-        return hdr + b"".join(e for _, e in rows)
-
     def roster_bytes(self):
         """MP_ROSTER for the clients connected right now -- who is in the match.
 
@@ -1558,21 +1552,35 @@ class Dedicated:
                             # bound the loop by what actually arrived: a bogus count
                             # must not spin, and a short frame must not read past it
                             avail = (len(payload) - m.CARSTATE.size) // m.CARSTATE_ENTRY.size
-                            for i in range(min(count, max(0, avail))):
+                            rows = min(count, max(0, avail))
+                            forged = 0
+                            for i in range(rows):
                                 off = m.CARSTATE.size + i * m.CARSTATE_ENTRY.size
                                 e = payload[off:off + m.CARSTATE_ENTRY.size]
                                 # a row may only describe its sender (as for JPPD)
                                 if len(e) == m.CARSTATE_ENTRY.size and e[0] == pid:
                                     self.cars[e[0]] = e
                                     self.car_seen[pid] = time.monotonic()
+                                else:
+                                    forged += 1
                     except Exception:
                         # a malformed frame is this connection's problem, not the
                         # server's: skip it and keep serving
                         self.log.debug("player %d '%s': ignoring a malformed carstate frame"
                                        % (pid, name))
                         continue
-                    self.broadcast(self.carstate_union(int(time.time() * 30)),
-                                   m.TAG["carstate"], skip=conn)
+                    # Relay the OWNER's frame as it came, like the in-game host
+                    # (MpHandleCarState -> MpHostRelay). Its header frame is the
+                    # owner's own sim frame, and the peers key everything on it: the
+                    # interpolation timeline, and MP_HIT.targetFrame, which the owner
+                    # checks against its own pose history. The old rebroadcast
+                    # restamped every player's row with this server's clock, so every
+                    # contact named a frame the target never had and was rejected as
+                    # "stale" -- no car-to-car collisions on a dedicated server -- and
+                    # rows re-sent under a newer stamp played old poses as new ones.
+                    if rows and not forged:
+                        self.broadcast(bytes(payload[:m.CARSTATE.size + rows * m.CARSTATE_ENTRY.size]),
+                                       m.TAG["carstate"], skip=conn)
                     if self.mark.active:
                         self.mark_carstate(pid)
                         self.mark_carstate_round(pid)
