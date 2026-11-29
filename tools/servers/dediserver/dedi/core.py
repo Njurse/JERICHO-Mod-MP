@@ -1112,6 +1112,7 @@ class Dedicated:
         last = time.monotonic()
         last_send = 0.0
         last_round = 0.0
+        last_err = None
         while not self.stop.wait(MARK_TICK_S):
             now = time.monotonic()
             ms = int((now - last) * 1000)
@@ -1126,7 +1127,14 @@ class Dedicated:
                 if self.broadcast_mark_if_due(force=now - last_send >= every):
                     last_send = now
             except Exception as e:
-                self.log.debug("mark step failed: %s" % e)
+                # a referee step that keeps failing stalls every round, so it must
+                # not hide at debug level: say it once per distinct error (the
+                # next one is told again), the repeats stay at debug
+                if str(e) != last_err:
+                    last_err = str(e)
+                    self.log.warning("mark step failed: %s: %s" % (type(e).__name__, e))
+                else:
+                    self.log.debug("mark step failed: %s" % e)
 
     def _armed(self, pid, now):
         t = self.joined_at.get(pid)
