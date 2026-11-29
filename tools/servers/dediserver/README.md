@@ -187,9 +187,11 @@ the other players; the reply comes back privately. `!help` lists what *you* can 
 | `!mode [id\|name] [minutes] [save]`, `!modetime <1..5>` | everyone (view) / admin (change) | show or switch game mode (`takearide`, `fox`, `bomb`, `cnr`) and round time |
 | `!endround`, `!restart` | admin | end the active timed round now, or restart the current round |
 | `!vote city <city>`, `!vote city <city> mp [0\|1]`, `!vote mp [0\|1]`, `!vote` / `!vote cancel` / `!endvote` | everyone / admin to cancel | vote for the full city or its multiplayer map (see below) |
+| `!vote time dawn\|day\|dusk\|night`, `!vote weather clear\|rain\|wet` | everyone | vote for the time of day or the weather (see below) |
+| `promote <slot\|name> [save]`, `demote <slot\|name\|uuid>` | server console only | make a connected player an admin for this server run (`save` also lists their id), or drop it (see *Making yourself an admin*) |
 
 `map`, `mode`, `modetime`, `endvote`, `endround`, `restart`, `vote`, `cops`, `difficulty`, `time`, `weather`, `motd` and `admin` also work at the server
-console. Every admin command is logged with who ran it. Joins and leaves are
+console; `promote` and `demote` work only there. Every admin command is logged with who ran it. Joins and leaves are
 announced in chat (`"announce_joins": false` turns that off). Saving rewrites
 `dediserver.json` atomically and keeps your other keys, but not comments or layout.
 
@@ -215,8 +217,19 @@ lifecycle has historically been tested primarily with multiplayer arenas. Confir
 that the full city remains active and doesn't auto-end on the target game build
 before deploying it publicly.
 
+### Voting for the time of day and the weather
+
+`!vote time dawn|day|dusk|night` and `!vote weather clear|rain|wet` work like a map
+vote: one vote per player id, the same threshold, duration and cooldown, and one
+vote of any kind at a time. On a pass the value is saved to `dediserver.json`
+(`"time_of_day"` / `"weather"`), the discovery listing updates, and everyone is
+reconnected with the rejoin flag so the level reloads with it (the game reads both
+only at level load). The in-game host runs the same `!vote time` / `!vote weather`
+and relaunches its level the way its map vote does.
+
 Keys: `"vote"` (`false` turns `!vote` off), `"vote_duration"` (seconds, 30),
-`"vote_threshold"` (fraction that must be exceeded, 0.5), `"vote_cooldown"` (15).
+`"vote_threshold"` (fraction that must be exceeded, 0.5), `"vote_cooldown"` (15),
+`"vote_time_weather"` (`false` keeps map votes but turns time/weather votes off).
 
 ### Map rotation
 
@@ -254,6 +267,17 @@ level, so a change reaches a player the next time they join or load.
 
 Or set `"admin_password"` and use `!login <password>` (3 wrong tries in 60 s lock
 `!login` for 5 minutes).
+
+From the server console, `promote <slot|name>` makes a connected player an admin for
+the rest of this server run, and `demote <slot|name|uuid>` takes it away (`list`
+shows the slots). A promotion is remembered by player id, so it survives the
+reconnect a map, time or weather change forces, and ends when the server stops;
+`promote <slot|name> save` also lists the id in `"admins"`, like `!admin add`.
+`demote` on a listed admin removes the id from `"admins"` and saves, so it sticks.
+A player whose game sends no player id can be promoted for that connection only.
+An in-game admin cannot run `promote`/`demote`. Admin is always decided by the
+server from the connection a line arrives on; nothing a client sends can claim it.
+`!login` is remembered the same way for the run; `!logout` ends it.
 
 **Security:** there is no account server. The player id is a *bearer secret*:
 anyone who copies your `CONFIG/player.id` is "you" to this server. Game traffic is not

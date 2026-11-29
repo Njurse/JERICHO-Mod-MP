@@ -1,30 +1,45 @@
-"""Vote for a map: !vote city <city> [mp [0|1]].
+"""Vote for a map, the time of day or the weather.
 
   !vote city <city>      the city's full single-player city map
   !vote city <city> mp   the city's multiplayer map, keeping the current arena
   !vote city <city> mp 0|1
                          explicitly select multiplayer arena 0 or 1
   !vote mp [0|1]         vote for a multiplayer map in the current city
+  !vote time dawn|day|dusk|night
+                         vote for the time of day
+  !vote weather clear|rain|wet
+                         vote for the weather
   !vote                  show the vote in progress
   !vote cancel           admins: stop the vote
 
 The legacy `!vote <city>` form still selects the full city map. On passage, the
-map mode, city and arena are saved and advertised; connected players reconnect
-because the game cannot change levels under a live session.
+map mode, city and arena (or the time of day / weather) are saved and advertised;
+connected players reconnect because the game cannot change levels -- or the
+level's time and weather -- under a live session.
+
+One vote runs at a time, whatever it is for: a map vote and a weather vote do not
+overlap, so a passed vote never throws away a second one mid-tally.
 """
 import time
 
-DESCRIPTION = "!vote city <city> [mp [0|1]] - vote for the city or its multiplayer map"
+DESCRIPTION = ("!vote city <city> [mp [0|1]] | !vote time <t> | !vote weather <w> - "
+               "vote for the map, time of day or weather")
 COLOR = "#FFD24A"
 CITIES = ("chicago", "havana", "vegas", "rio")
 ALIASES = {"las vegas": 2, "lasvegas": 2, "las_vegas": 2}
 USAGE = "!vote city <city> [mp [0-3]]"
-START_HINT = USAGE + " (or !vote mp [0|1]) starts one"
+START_HINT = USAGE + " (or !vote mp [0|1], !vote time <t>, !vote weather <w>) starts one"
+# engine order, as dedi/core.py TIMES_OF_DAY / WEATHERS (the names set_session takes)
+TIMES = ("dawn", "day", "dusk", "night")
+WEATHERS = ("clear", "rain", "wet")
+SESSION_KINDS = {"time": ("time_of_day", TIMES), "weather": ("weather", WEATHERS)}
+SESSION_ALIASES = {"tod": "time", "timeofday": "time", "time_of_day": "time"}
 DEFAULT_COOLDOWN_S = 15
 now = time.monotonic
 
 _server = None
-_vote = None  # {"city", "mode", "arena", "until", "yes"}
+_vote = None  # {"target", "until", "yes"}; target: ("map", city, mode, arena) |
+              # ("time", index) | ("weather", index)
 _cooldown_until = 0.0
 
 
@@ -36,10 +51,11 @@ def on_load(server):
     server.register_command(
         "vote", cmd_vote, console=True,
         help="!vote city <city> [mp [0|1]]: city = single-player map, mp = multiplayer; "
-             "!vote mp [0|1] changes the current city's multiplayer map; admins: !vote cancel")
+             "!vote mp [0|1] changes the current city's multiplayer map; "
+             "!vote time dawn|day|dusk|night; !vote weather clear|rain|wet; admins: !vote cancel")
     server.register_command(
         "endvote", cmd_endvote, admin=True, console=True,
-        help="!endvote - cancel the active map vote")
+        help="!endvote - cancel the active vote")
     server.register_command(
         "map", cmd_map, admin=True, console=True,
         help="!map <city> [mp [0-3]] | !map mp [0-3] [save] - switch map immediately")
@@ -112,17 +128,58 @@ def parse_target(text):
     return city, "mp", _mp_value(rest[1:])
 
 
+def parse_session(text):
+    """("time", index) / ("weather", index) for `time <t>` / `weather <w>`, or None
+    when `text` is not a time/weather vote (a map vote). Raises ValueError for a
+    time/weather vote with a missing or unknown value."""
+    words = str(text).strip().lower().split()
+    if not words:
+        return None
+    kind = SESSION_ALIASES.get(words[0], words[0])
+    if kind not in SESSION_KINDS:
+        return None
+    names = SESSION_KINDS[kind][1]
+    if len(words) != 2:
+        raise ValueError("usage: !vote %s %s" % (kind, "|".join(names)))
+    v = words[1]
+    if v.isdigit() and int(v) < len(names):
+        return kind, int(v)
+    if v not in names:
+        raise ValueError("%s is one of %s, not '%s'" % (
+            "time of day" if kind == "time" else "weather", "/".join(names), v))
+    return kind, names.index(v)
+
+
+def _session_now(kind):
+    key, names = SESSION_KINDS[kind]
+    v = str(_server.config_get(key, names[1] if kind == "time" else names[0])).strip().lower()
+    if v.isdigit() and int(v) < len(names):
+        return int(v)
+    return names.index(v) if v in names else (1 if kind == "time" else 0)
+
+
+def _describe(target):
+    if target[0] == "map":
+        return _where(target[1], target[2], target[3])
+    if target[0] == "time":
+        return "time of day %s" % TIMES[target[1]].upper()
+    return "weather %s" % WEATHERS[target[1]].upper()
+
+
 def _needed():
     return int(len(_server.players()) * _cfg_float("vote_threshold", 0.5)) + 1
 
 
 def _tally():
-    return "%s: %d/%d yes" % (
-        _where(_vote["city"], _vote["mode"], _vote["arena"]),
-        len(_vote["yes"]), _needed())
+    return "%s: %d/%d yes" % (_describe(_vote["target"]), len(_vote["yes"]), _needed())
 
 
-def _agree(city, mode, arena):
+def _agree(target):
+    if target[0] == "time":
+        return "!vote time %s" % TIMES[target[1]]
+    if target[0] == "weather":
+        return "!vote weather %s" % WEATHERS[target[1]]
+    _, city, mode, arena = target
     if mode == "city":
         return "!vote city %s" % CITIES[city]
     return "!vote city %s mp %d" % (CITIES[city], arena)
@@ -147,34 +204,42 @@ def cmd_vote(caller, args):
                 "in dediserver.json instead")
 
     try:
-        city, mode, arena = parse_target(arg)
+        target = parse_session(arg)
+        if target is None:
+            city, mode, arena = parse_target(arg)
     except ValueError as e:
         return str(e)
 
-    cur_city = int(_server.config_get("city", 0))
-    cur_arena = int(_server.config_get("arena", 0))
-    cur_mode = str(_server.config_get("map_mode", "mp"))
-    city = cur_city if city is None else city
-    arena = (cur_arena if arena is None else arena) if mode == "mp" else cur_arena
+    if target is not None:
+        if not _server.config_get("vote_time_weather", True):
+            return "time and weather votes are off on this server"
+        already = target[1] == _session_now(target[0])
+    else:
+        cur_city = int(_server.config_get("city", 0))
+        cur_arena = int(_server.config_get("arena", 0))
+        cur_mode = str(_server.config_get("map_mode", "mp"))
+        city = cur_city if city is None else city
+        arena = (cur_arena if arena is None else arena) if mode == "mp" else cur_arena
 
-    if mode == "mp" and not _server.arena_ok(city, arena):
-        if arena >= (4 if city == 2 else 2):
-            return "%s has only mp 0 and mp 1" % CITIES[city].upper()
-        return "not everyone has %s installed (BAKE_D1_CARS builds Vegas MP 2/3)" % _where(city, mode, arena)
+        if mode == "mp" and not _server.arena_ok(city, arena):
+            if arena >= (4 if city == 2 else 2):
+                return "%s has only mp 0 and mp 1" % CITIES[city].upper()
+            return "not everyone has %s installed (BAKE_D1_CARS builds Vegas MP 2/3)" % _where(city, mode, arena)
+        target = ("map", city, mode, arena)
+        already = (city, mode, arena) == (cur_city, cur_mode, cur_arena)
 
     if _vote is None:
         if t < _cooldown_until:
             return "next vote in %ds" % int(_cooldown_until - t + 0.999)
-        if (city, mode, arena) == (cur_city, cur_mode, cur_arena):
-            return "the server is already on %s" % _where(city, mode, arena)
-        _vote = {"city": city, "mode": mode, "arena": arena,
+        if already:
+            return "the server is already on %s" % _describe(target)
+        _vote = {"target": target,
                  "until": t + _cfg_float("vote_duration", 30), "yes": set()}
         _server.broadcast("%s started a vote to switch to %s -- type %s to agree (%ds)"
-                          % (caller.name, _where(city, mode, arena), _agree(city, mode, arena),
+                          % (caller.name, _describe(target), _agree(target),
                              int(_cfg_float("vote_duration", 30))), COLOR)
-    elif (city, mode, arena) != (_vote["city"], _vote["mode"], _vote["arena"]):
-        return "a vote for %s is running; wait for it to end" % _where(
-            _vote["city"], _vote["mode"], _vote["arena"])
+    elif target != _vote["target"]:
+        return "a vote for %s is running; wait for it to end" % _describe(_vote["target"])
 
     key = _key(caller)
     if key in _vote["yes"]:
@@ -190,13 +255,13 @@ def _check():
     if _vote is None:
         return
     if len(_vote["yes"]) >= _needed():
-        city, mode, arena = _vote["city"], _vote["mode"], _vote["arena"]
+        target = _vote["target"]
         _vote = None
         _cooldown_until = now() + _cfg_float("vote_cooldown", DEFAULT_COOLDOWN_S)
-        _pass(city, mode, arena)
+        _pass(target)
     elif now() >= _vote["until"]:
         _server.broadcast("Vote for %s failed -- %s"
-                          % (_where(_vote["city"], _vote["mode"], _vote["arena"]), _tally()), COLOR)
+                          % (_describe(_vote["target"]), _tally()), COLOR)
         _vote = None
         _cooldown_until = now() + _cfg_float("vote_cooldown", DEFAULT_COOLDOWN_S)
 
@@ -207,8 +272,7 @@ def _cancel_vote(caller):
         return "only an admin can cancel a vote"
     if _vote is None:
         return "no vote in progress"
-    _server.broadcast("Vote for %s cancelled by an admin"
-                      % _where(_vote["city"], _vote["mode"], _vote["arena"]), COLOR)
+    _server.broadcast("Vote for %s cancelled by an admin" % _describe(_vote["target"]), COLOR)
     who = _server.describe(caller) if getattr(caller, "conn", None) is not None else "the console"
     _server.log.info("vote cancelled by %s" % who)
     _vote = None
@@ -240,9 +304,36 @@ def _switch(city, mode, arena, by, announce, save=True):
     return where
 
 
-def _pass(city, mode, arena):
-    _switch(city, mode, arena, by="vote",
-            announce="Vote passed: switching to %s -- reconnecting everyone", save=True)
+def _pass(target):
+    if target[0] == "map":
+        _switch(target[1], target[2], target[3], by="vote",
+                announce="Vote passed: switching to %s -- reconnecting everyone", save=True)
+        return
+    _switch_session(target, by="vote",
+                    announce="Vote passed: %s -- reconnecting everyone")
+
+
+def _switch_session(target, by, announce):
+    """A passed time-of-day / weather vote: set it, save it, and have everyone
+    reconnect so the level reloads with it (the game reads both at level load,
+    exactly like a city change)."""
+    kind, index = target
+    key, names = SESSION_KINDS[kind]
+    what = _describe(target)
+    _server.broadcast(announce % what, COLOR)
+    _server.log.info("%s: %s -> %s" % (by, key, names[index]))
+    if kind == "time":
+        _server.set_session(time_of_day=names[index])
+    else:
+        _server.set_session(weather=names[index])
+    try:
+        _server.save_config(key)
+    except OSError as e:
+        _server.log.warning("could not save the %s: %s" % (key, e))
+    for p in _server.players():
+        _server.kick(p, "server switched to %s - rejoin" % what, by=by,
+                     announce=False, rejoin=True)
+    return what
 
 
 def cmd_map(caller, args):

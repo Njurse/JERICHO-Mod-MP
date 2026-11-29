@@ -581,6 +581,120 @@ def main():
         check("console restart: restarts into countdown",
               "Round restarted by the console" in res and asrv.mark.phase == m.MARK_PHASE_COUNTDOWN,
               (res, asrv.mark.phase))
+
+        # -- !vote time / !vote weather: same majority, applies by reconnecting everyone
+        import json
+        tw = build(tmp, time_of_day="day", weather="clear", vote_duration=30, vote_cooldown=60)
+        tvote = dict(tw.plugins.plugins)["vote"]
+        tclock = [1000.0]
+        tvote.now = lambda: tclock[0]
+        ta = join(tw, 1, "Ann", "11111111-1111-4111-8111-111111111111")
+        tb = join(tw, 2, "Ben")
+        tc = join(tw, 3, "Cat")
+        check("vote time: parse", tvote.parse_session("time night") == ("time", 3)
+              and tvote.parse_session("weather rain") == ("weather", 1)
+              and tvote.parse_session("havana") is None)
+        out = say(tw, ta, "!vote time noon")
+        check("vote time: an unknown time is refused", "dawn/day/dusk/night" in out[-1][1], out)
+        out = say(tw, ta, "!vote weather")
+        check("vote weather: a missing value shows usage", "clear|rain|wet" in out[-1][1], out)
+        out = say(tw, ta, "!vote time day")
+        check("vote time: the current time is refused", "already on time of day DAY" in out[-1][1], out)
+        out = say(tw, ta, "!vote time night")
+        check("vote time: start announced", any("started a vote to switch to time of day NIGHT" in t
+                                                and "!vote time night" in t for _, t in out), out)
+        out = say(tw, tb, "!vote weather rain")
+        check("vote time: a second (weather) vote waits", "vote for time of day NIGHT" in out[-1][1], out)
+        out = say(tw, tb, "!vote havana")
+        check("vote time: a map vote waits too", "vote for time of day NIGHT" in out[-1][1], out)
+        tframes = []
+        _tst = tw.send_to
+        def _trec(conn, tag, payload):
+            tframes.append((tag, payload))
+            _tst(conn, tag, payload)
+        tw.send_to = _trec
+        out = say(tw, tb, "!vote time night")
+        tw.send_to = _tst
+        tkicks = [p for t, p in tframes if t == m.TAG["kick"]]
+        check("vote time: a majority (2 of 3) passes", any("Vote passed: time of day NIGHT" in t
+                                                           for _, t in out), out)
+        check("vote time: the session time is night", tw.cfg["time_of_day"] == "night", tw.cfg["time_of_day"])
+        check("vote time: everyone rejoins", len(tkicks) == 3 and all(p[1] == m.KICK_FLAG_REJOIN for p in tkicks), tkicks)
+        with open(tw.config_path) as f:
+            saved = json.load(f)
+        check("vote time: saved to the config", saved.get("time_of_day") == "night"
+              and saved.get("custom_key") == 42, saved)
+        tclock[0] += 61
+        say(tw, ta, "!vote weather wet")
+        say(tw, tb, "!vote weather wet")
+        check("vote weather: passes and sets wet", tw.cfg["weather"] == "wet", tw.cfg["weather"])
+        tw.cfg["vote_time_weather"] = False
+        tclock[0] += 61
+        out = say(tw, ta, "!vote weather clear")
+        check("vote weather: can be turned off", "off on this server" in out[-1][1], out)
+
+        # -- console promote / demote
+        ps = build(tmp)
+        ps.console = Console(d.Log("warning"), ps.console_commands())
+        PID = "22222222-2222-4222-8222-222222222222"
+        pa = join(ps, 1, "Ann", PID)
+        pn = join(ps, 2, "No Id")
+        boss = join(ps, 3, "Boss", ADMIN_NORM)
+        check("promote: offered at the console", "promote" in ps.console.commands
+              and "demote" in ps.console.commands)
+        out = say(ps, boss, "!promote Ann")
+        check("promote: an in-game admin is refused", "server console" in out[-1][1]
+              and not ps.clients[pa].get("admin"), out)
+        out = say(ps, pa, "!promote Ann")
+        check("promote: a player is refused", "for admins" in out[-1][1] and not ps.clients[pa].get("admin"), out)
+        ps.sent.clear()
+        res = con_run(ps, "promote Ann")
+        check("promote: the console grants it", ps.clients[pa].get("admin") is True and "now an admin" in res, res)
+        check("promote: the player is told", any(c is pa and "now an admin" in t for c, t in ps.sent), ps.sent)
+        check("promote: not saved without save", PID not in json.load(open(ps.config_path)).get("admins", []))
+        out = say(ps, pa, "!cops off")
+        check("promote: the promoted player can run admin commands", ps.cfg["cops"] is False, out)
+        # the reconnect a vote forces: a new connection with the same player id
+        ps.plugins.call("on_player_leave", d.Player(pa, ps.clients[pa]))
+        del ps.clients[pa]
+        pa = join(ps, 4, "Ann", PID.upper())
+        check("promote: survives a reconnect this run", ps.clients[pa].get("admin") is True)
+        res = con_run(ps, "promote 2")
+        check("promote: a player with no id, this connection only",
+              ps.clients[pn].get("admin") is True and "no player id" in res, res)
+        res = con_run(ps, "promote 2 save")
+        check("promote save: refused without an id", "cannot be saved" in res, res)
+        res = con_run(ps, "promote nobody")
+        check("promote: an unknown player", "promote who" in res, res)
+        res = con_run(ps, "demote Ann")
+        check("demote: the console drops it", not ps.clients[pa].get("admin") and "no longer" in res, res)
+        ps.plugins.call("on_player_leave", d.Player(pa, ps.clients[pa]))
+        del ps.clients[pa]
+        pa = join(ps, 5, "Ann", PID)
+        check("demote: stays dropped after a reconnect", not ps.clients[pa].get("admin"))
+        res = con_run(ps, "demote Ann")
+        check("demote: not an admin", "is not an admin" in res, res)
+        res = con_run(ps, "promote Ann save")
+        check("promote save: listed and saved", ps.clients[pa].get("admin") is True
+              and PID in json.load(open(ps.config_path)).get("admins", []), res)
+        res = con_run(ps, "demote Ann")
+        check("demote: a listed admin is unlisted and saved",
+              not ps.clients[pa].get("admin") and "removed from" in res
+              and PID not in json.load(open(ps.config_path)).get("admins", []), res)
+        res = con_run(ps, "demote Boss")
+        check("demote: the listed admin from the config", not ps.clients[boss].get("admin")
+              and ADMIN_NORM not in [x.lower() for x in ps.cfg["admins"]], res)
+        # !login is a session grant too: it also survives the reconnect
+        say(ps, pa, "!login s3cret")
+        ps.plugins.call("on_player_leave", d.Player(pa, ps.clients[pa]))
+        del ps.clients[pa]
+        pa = join(ps, 6, "Ann", PID)
+        check("login: survives a reconnect this run", ps.clients[pa].get("admin") is True)
+        say(ps, pa, "!logout")
+        ps.plugins.call("on_player_leave", d.Player(pa, ps.clients[pa]))
+        del ps.clients[pa]
+        pa = join(ps, 7, "Ann", PID)
+        check("logout: and is gone after one", not ps.clients[pa].get("admin"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

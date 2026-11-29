@@ -51,13 +51,23 @@ typedef struct
 #define MP_REJOIN_QUIET_MS		(MP_REJOIN_FIRST_MS + MP_REJOIN_WINDOW_MS + 30000)
 #define MP_REJOIN_WINDOW_MS	20000
 
+#define MP_LVOTE_MAP		0	/* gMpLVote.kind: a map (gMpLVote.to) */
+#define MP_LVOTE_TIME		1	/* the time of day (gMpLVote.value: TIME_*) */
+#define MP_LVOTE_WEATHER	2	/* the weather (gMpLVote.value: 0 clear, 1 rain, 2 wet) */
+
 static struct
 {
 	int active;
+	int kind;	/* MP_LVOTE_* */
+	int value;	/* MP_LVOTE_TIME / _WEATHER: the index voted for */
 	MP_ROT_STOP to;
 	unsigned long untilMs, cooldownUntilMs;
 	unsigned char yes[MP_MAX_PLAYERS];
 } gMpLVote;
+
+/* engine order, as the dedicated server's TIMES_OF_DAY / WEATHERS (vote.py) */
+static const char* const gMpLVoteTimes[4] = { "dawn", "day", "dusk", "night" };
+static const char* const gMpLVoteWeathers[3] = { "clear", "rain", "wet" };
 
 static struct
 {
@@ -1835,6 +1845,85 @@ static int MpLVoteParse(const char* args, MP_ROT_STOP* to)
 	return 1;
 }
 
+/* vote.py parse_session: "time dawn|day|dusk|night" / "weather clear|rain|wet"
+ * (a digit works too). 1 = a time/weather vote (kind, value filled), -1 = the
+ * word was time/weather but the value is missing or unknown, 0 = not one (a map). */
+static int MpLVoteParseSession(const char* args, int* kind, int* value)
+{
+	char buf[64], *w[3];
+	const char* const* names;
+	int n = 0, count, i;
+	char* p;
+
+	snprintf(buf, sizeof(buf), "%s", args);
+	for (p = strtok(buf, " "); p != NULL && n < 3; p = strtok(NULL, " "))
+	{
+		char* q;
+
+		for (q = p; *q; q++)
+			if (*q >= 'A' && *q <= 'Z')
+				*q = (char)(*q - 'A' + 'a');
+		w[n++] = p;
+	}
+
+	if (n == 0)
+		return 0;
+
+	if (strcmp(w[0], "time") == 0 || strcmp(w[0], "tod") == 0)
+	{
+		*kind = MP_LVOTE_TIME;
+		names = gMpLVoteTimes;
+		count = 4;
+	}
+	else if (strcmp(w[0], "weather") == 0)
+	{
+		*kind = MP_LVOTE_WEATHER;
+		names = gMpLVoteWeathers;
+		count = 3;
+	}
+	else
+		return 0;
+
+	if (n != 2)
+		return -1;
+
+	if (w[1][0] >= '0' && w[1][0] < '0' + count && w[1][1] == '\0')
+	{
+		*value = w[1][0] - '0';
+		return 1;
+	}
+
+	for (i = 0; i < count; i++)
+	{
+		if (strcmp(w[1], names[i]) == 0)
+		{
+			*value = i;
+			return 1;
+		}
+	}
+	return -1;
+}
+
+/* "CHICAGO MP 0", "TIME NIGHT", "WEATHER RAIN": what a vote is for. */
+static void MpLVoteWhat(int kind, int value, const MP_ROT_STOP* to, char* out, int max)
+{
+	char up[8];
+	const char* name;
+	int i;
+
+	if (kind == MP_LVOTE_MAP)
+	{
+		MpRotWhere(to, out, max);
+		return;
+	}
+
+	name = (kind == MP_LVOTE_TIME) ? gMpLVoteTimes[value & 3] : gMpLVoteWeathers[value % 3];
+	for (i = 0; name[i] != '\0' && i < (int)sizeof(up) - 1; i++)
+		up[i] = (char)(name[i] - 'a' + 'A');
+	up[i] = '\0';
+	snprintf(out, max, "%s %s", kind == MP_LVOTE_TIME ? "TIME" : "WEATHER", up);
+}
+
 static int MpLVoteNeeded(void)
 {
 	return gMp.playerCount / 2 + 1;
@@ -1847,7 +1936,7 @@ static void MpLVoteTally(char* out, int max)
 
 	for (i = 0; i < MP_MAX_PLAYERS; i++)
 		yes += gMpLVote.yes[i];
-	MpRotWhere(&gMpLVote.to, where, sizeof(where));
+	MpLVoteWhat(gMpLVote.kind, gMpLVote.value, &gMpLVote.to, where, sizeof(where));
 	snprintf(out, max, "%s: %d/%d yes", where, yes, MpLVoteNeeded());
 }
 
@@ -1858,7 +1947,7 @@ static void MpListenVote(int pid, const char* args)
 	MP_PLAYER* pl = MpGetPlayer(pid);
 	unsigned long now = MpNowMs();
 	MP_ROT_STOP to;
-	int i, yes = 0;
+	int i, yes = 0, kind = MP_LVOTE_MAP, value = 0, sess;
 
 	while (*args == ' ')
 		args++;
@@ -1871,7 +1960,8 @@ static void MpListenVote(int pid, const char* args)
 			snprintf(line, sizeof(line), "vote in progress -- %s", tally);
 		}
 		else
-			snprintf(line, sizeof(line), "no vote; !vote city <city> [mp [0-3]] or !vote mp [0-3]");
+			snprintf(line, sizeof(line), "no vote; !vote city <city> [mp [0-3]], !vote mp [0-3], "
+				"!vote time <t>, !vote weather <w>");
 		MpHostSay(line);
 		return;
 	}
@@ -1891,14 +1981,32 @@ static void MpListenVote(int pid, const char* args)
 		return;
 	}
 
-	if (!MpLVoteParse(args, &to))
+	sess = MpLVoteParseSession(args, &kind, &value);
+	if (sess < 0)
 	{
-		MpHostSay("usage: !vote city <city> [mp [0-3]] or !vote mp [0-3] (MP 2/3: Vegas)");
+		MpHostSay(kind == MP_LVOTE_TIME ? "usage: !vote time dawn|day|dusk|night"
+			: "usage: !vote weather clear|rain|wet");
 		return;
 	}
 
+	if (sess == 0 && !MpLVoteParse(args, &to))
+	{
+		MpHostSay("usage: !vote city <city> [mp [0-3]], !vote mp [0-3] (MP 2/3: Vegas), "
+			"!vote time <t>, !vote weather <w>");
+		return;
+	}
+
+	if (sess > 0)
+	{
+		/* a time/weather vote reloads the level it is on: the current stop */
+		to.city = GameLevel;
+		to.shape = gBootMpLevel ? 1 : 0;
+		to.arena = gBootMpArena;
+		to.area = -1;
+	}
+
 	/* mp 0.25: MP 2/3 exist in Vegas only, and only when everyone has the files */
-	if (to.shape && (to.arena >= MpArenaCount(to.city) || !MpArenaEveryoneHas(to.city, to.arena)))
+	if (sess == 0 && to.shape && (to.arena >= MpArenaCount(to.city) || !MpArenaEveryoneHas(to.city, to.arena)))
 	{
 		MpHostSay(to.arena >= MpArenaCount(to.city)
 			? "that city has only MP 0 and MP 1"
@@ -1914,23 +2022,34 @@ static void MpListenVote(int pid, const char* args)
 			MpHostSay(line);
 			return;
 		}
-		if (to.city == GameLevel && to.shape == (gBootMpLevel ? 1 : 0) &&
+		if (kind == MP_LVOTE_MAP && to.city == GameLevel && to.shape == (gBootMpLevel ? 1 : 0) &&
 			(!to.shape || to.arena == gBootMpArena))
 		{
 			MpHostSay("the game is already on that map");
 			return;
 		}
+		if ((kind == MP_LVOTE_TIME && value == gMp.timeOfDay) ||
+			(kind == MP_LVOTE_WEATHER && value == gMp.weather))
+		{
+			MpHostSay(kind == MP_LVOTE_TIME ? "the game is already at that time of day"
+				: "the game already has that weather");
+			return;
+		}
 		memset(&gMpLVote, 0, sizeof(gMpLVote));
 		gMpLVote.active = 1;
+		gMpLVote.kind = kind;
+		gMpLVote.value = value;
 		gMpLVote.to = to;
 		gMpLVote.untilMs = now + MP_LVOTE_MS;
-		MpRotWhere(&to, where, sizeof(where));
+		MpLVoteWhat(kind, value, &to, where, sizeof(where));
 		snprintf(line, sizeof(line), "%s started a vote for %s -- type the same !vote to agree (30s)",
 			pl != NULL ? pl->name : "?", where);
 		MpHostSay(line);
 	}
-	else if (to.city != gMpLVote.to.city || to.shape != gMpLVote.to.shape ||
-		(to.shape && to.arena != gMpLVote.to.arena))
+	else if (kind != gMpLVote.kind ||
+		(kind != MP_LVOTE_MAP && value != gMpLVote.value) ||
+		(kind == MP_LVOTE_MAP && (to.city != gMpLVote.to.city || to.shape != gMpLVote.to.shape ||
+			(to.shape && to.arena != gMpLVote.to.arena))))
 	{
 		MpHostSay("another vote is running; wait for it to end");
 		return;
@@ -1951,7 +2070,22 @@ static void MpListenVote(int pid, const char* args)
 	{
 		gMpLVote.active = 0;
 		gMpLVote.cooldownUntilMs = now + MP_LVOTE_COOLDOWN_MS;
-		MpListenSwitch(&gMpLVote.to, "vote passed");
+
+		/* time / weather: the session's values (the relaunch's START, the welcome
+		 * and the level-launch hook all read gMp.*), then reload the same level */
+		if (gMpLVote.kind == MP_LVOTE_TIME)
+			gMp.timeOfDay = gMpLVote.value;
+		else if (gMpLVote.kind == MP_LVOTE_WEATHER)
+			gMp.weather = gMpLVote.value;
+
+		if (gMpLVote.kind == MP_LVOTE_MAP)
+			MpListenSwitch(&gMpLVote.to, "vote passed");
+		else
+		{
+			MpLVoteWhat(gMpLVote.kind, gMpLVote.value, &gMpLVote.to, where, sizeof(where));
+			snprintf(line, sizeof(line), "vote passed (%s)", where);
+			MpListenSwitch(&gMpLVote.to, line);
+		}
 	}
 }
 
