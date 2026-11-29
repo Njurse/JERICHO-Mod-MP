@@ -281,11 +281,54 @@ static void CheckBombTag(void)
 	memcpy(&e, buf + sizeof(h) + 2 * sizeof(e), sizeof(e));
 	CHECK(e.playerId == 9 && e.remainDs == 0);
 
+	/* mp 0.25: nobody gets out of their car in a bomb round (the host says so) */
+	CHECK((h.flags & MP_MARK_F_EXIT_SET) && (h.flags & MP_MARK_F_NO_EXIT) && !MpMarkExitAllowed());
+
+	/* mp 0.25: a wreck sets the bomb off only for its holder */
+	CHECK(MpMarkBombWreck(holder) == 0 && MpMarkPhase() == MP_MARK_PHASE_LIVE);
+	CHECK(MpMarkBombWreck(-1) == 0 && MpMarkBombWreck(9) == 0);
+
 	/* the holder at 0:00 loses: phase ENDED, still marked, nobody "won" */
 	CHECK(MpMarkTick(MIN_MS - 3000, 0) == MP_MARK_EV_END);
 	CHECK(MpMarkPhase() == MP_MARK_PHASE_ENDED);
 	CHECK(MpMarkMarked() == other && MpMarkWinner() == -1);
 	CHECK(MpMarkClockMs(-1, 999) == 0);
+	CHECK(MpMarkBombWreck(other) == 0);	/* not live any more */
+}
+
+/* mp 0.25: the holder wrecks -- the bomb goes off as at 0:00 (END_CLOCK, still
+ * marked, no winner); the exit rule rides the snapshot and a client adopts it. */
+static void CheckBombWreck(void)
+{
+	int two[] = { 1, 4 };
+	unsigned char buf[SNAP_MAX];
+	MP_MARK h;
+	int len, holder;
+
+	MpMarkReset(MP_GAMEMODE_BOMBTAG, 1);
+	AllReady();
+	Present(two, 2, 0);
+	MpMarkTick(0, 0);
+	CHECK(MpMarkTick(5 * 1000, 0) == MP_MARK_EV_BEGIN);
+	holder = MpMarkMarked();
+	MpMarkTick(2000, 0);
+	CHECK(MpMarkBombWreck(holder == 1 ? 4 : 1) == 0 && MpMarkPhase() == MP_MARK_PHASE_LIVE);
+	CHECK(MpMarkBombWreck(holder) == MP_MARK_EV_END);
+	CHECK(MpMarkPhase() == MP_MARK_PHASE_ENDED && MpMarkEndReason() == MP_MARK_END_CLOCK);
+	CHECK(MpMarkMarked() == holder && MpMarkWinner() == -1);
+
+	/* the host's word on getting out, and a client's copy of it */
+	MpMarkSetExitAllowed(1);
+	len = MpMarkBuild(buf, (int)sizeof(buf));
+	memcpy(&h, buf, sizeof(h));
+	CHECK((h.flags & MP_MARK_F_EXIT_SET) && !(h.flags & MP_MARK_F_NO_EXIT));
+	MpMarkSetExitAllowed(0);
+	CHECK(MpMarkApply(buf, len) == 1 && MpMarkExitAllowed() == 1);
+	h.flags = 0;	/* an older host: the mode's default (locked in a bomb round) */
+	memcpy(buf, &h, sizeof(h));
+	CHECK(MpMarkApply(buf, len) == 1 && MpMarkExitAllowed() == 0);
+	CHECK(MpModeAllowsExit(MP_GAMEMODE_TAKEADRIDE) && !MpModeAllowsExit(MP_GAMEMODE_FOXHOUNDS) &&
+		!MpModeAllowsExit(MP_GAMEMODE_BOMBTAG) && !MpModeAllowsExit(MP_GAMEMODE_COPSROBBERS));
 }
 
 /* A client: the snapshot replaces the copy; refusals keep the last one. */
@@ -684,7 +727,7 @@ static void CheckRoundV2(void)
 	CHECK(MpMarkEndReason() == MP_MARK_END_VOID);
 	len = MpMarkBuild(buf, (int)sizeof(buf));
 	memcpy(&h, buf, sizeof(h));
-	CHECK(h.endReason == MP_MARK_END_VOID && h.flags == 0 && h.timeSec == 180);
+	CHECK(h.endReason == MP_MARK_END_VOID && (h.flags & ~(MP_MARK_F_EXIT_SET | MP_MARK_F_NO_EXIT)) == 0 && h.timeSec == 180);
 	/* the client mirror */
 	CHECK(MpMarkApply(buf, len) == 1 && MpMarkEndReason() == MP_MARK_END_VOID && MpMarkBench(7) == MP_MARK_ENTRY_F_WAITING);
 
@@ -727,7 +770,7 @@ static void CheckRoundV2(void)
 	CHECK(MpMarkDamage(1, 100, 30000, &cop, &ev) > 0 && (MpMarkFlags() & MP_MARK_F_DAMAGE));
 	len = MpMarkBuild(buf, (int)sizeof(buf));
 	memcpy(&h, buf, sizeof(h));
-	CHECK(h.flags == MP_MARK_F_DAMAGE && h.endReason == MP_MARK_END_NONE);
+	CHECK((h.flags & ~(MP_MARK_F_EXIT_SET | MP_MARK_F_NO_EXIT)) == MP_MARK_F_DAMAGE && h.endReason == MP_MARK_END_NONE);
 	CHECK(MpMarkDamage(1, 30000, 30000, &cop, &ev) > 0 && ev == MP_MARK_EV_END);
 	CHECK(MpMarkEndReason() == MP_MARK_END_BUST);
 
@@ -876,6 +919,7 @@ int main(int argc, char** argv)
 	CheckTakeARide();
 	CheckFoxAndHounds();
 	CheckBombTag();
+	CheckBombWreck();
 	CheckApply();
 	CheckRoundStart();
 	CheckPreGame();

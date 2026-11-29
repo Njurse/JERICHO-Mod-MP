@@ -93,6 +93,13 @@ def mode_timer(gamemode):
     return GAMEMODE_TIMER.get(gamemode, MODE_TIMER_NONE)
 
 
+def mode_allows_exit(gamemode):
+    """MpModeAllowsExit (mp 0.25): may a player get out of their car by default?
+    Take a Ride (and an unknown id, which behaves as it) only; Fox n Hounds, Car Bomb
+    Tag and Cops n Robbers keep everyone in their car."""
+    return int(gamemode) not in GAMEMODE_TIMER or GAMEMODE_TIMER[int(gamemode)] == MODE_TIMER_NONE
+
+
 def mode_keeps_score(gamemode):
     """MpModeKeepsScore: 1 = MpRoundBegin keeps each player's score."""
     return GAMEMODE_KEEP_SCORE.get(gamemode, 0)
@@ -211,6 +218,7 @@ CARSTATE = struct.Struct("<IB3B")        # frame, count, reserved[3] = 8
 CARSTATE_ENTRY = struct.Struct("<BBBBB4h3ii3i3iBBBBHH")  # pid, flags, palette, model, modelCity, orient[4], x,y,z, heading, angVel[3], vel[3], leftModel, leftModelCity, hubcaps, crushScale, totalDamage, maxDamage = 61 (v24 added the two damage u16s; model 0xFF = on foot; modelCity 0xFF = the session city; hubcaps low nibble = lost wheel hubcaps; crushScale = owner's body-crush multiplier in half steps, 2 = 1.0x, 20 = 10.0x)
 CARSTATE_LEFT_CAR = 4          # mp_proto.h MP_CARSTATE_LEFT_CAR: the NO_CAR row also names the parked car
 CARSTATE_OUT = 0x10            # mp_proto.h MP_CARSTATE_OUT (v24): the owner is out until the next round
+CARSTATE_BOMB_WRECK = 0x20     # mp_proto.h MP_CARSTATE_BOMB_WRECK (mp 0.25): wrecked holding the bomb
 ARENA_MAX = 3                  # mp_proto.h MP_ARENA_MAX (v24: arenas 0..3)
 SESSION_ARENA_SHIFT = 8        # mp_proto.h MP_SESSION_ARENA_SHIFT: MP_SESSION.spare bits 8-9
 SESSION_ARENA_MASK = 0x3       # mp_proto.h MP_SESSION_ARENA_MASK
@@ -292,9 +300,11 @@ MARK_END_ESCAPE = 3
 MARK_END_LEAVE = 4
 MARK_END_VOID = 5
 MARK_F_DAMAGE = 0x01                    # mp_proto.h MP_MARK_F_DAMAGE (v24)
+MARK_F_NO_EXIT = 0x02                   # mp_proto.h MP_MARK_F_NO_EXIT (mp 0.25): nobody may get out of their car
 MARK_F_RESP_SHIFT, MARK_F_SWAP_SHIFT = 3, 6      # mp_proto.h: shared respawn / car-swap presets on JPMK flags
 RESPAWN_PRESETS = {"free": 1, "round": 2, "delay": 3, "between": 4, "none": 4, "out": 4}   # mp_mode.h MP_MODE_RESPAWN_P_*
 SWAP_PRESETS = {"round": 1, "free": 2, "locked": 3}                                          # MP_MODE_SWAP_P_*
+MARK_F_EXIT_SET = 0x04                  # mp_proto.h MP_MARK_F_EXIT_SET: the NO_EXIT bit is meaningful
 MARK_NONE = 0xFF                        # mp_proto.h MP_MARK_NONE
 MARK_MINUTES_MIN = 1                    # mp_proto.h MP_MARK_MINUTES_*
 MARK_MINUTES_MAX = 5

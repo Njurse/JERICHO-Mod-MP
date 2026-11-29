@@ -51,6 +51,7 @@ static struct
 	long lastCopMs;		/* ...at this clockMs */
 	int endReason;		/* MP_MARK_END_* (v24) */
 	int bench[MP_MAX_PLAYERS];	/* 0 / MP_MARK_ENTRY_F_WAITING / _OUT (v24) */
+	int exitRule;		/* mp 0.25: 0 = not said (the mode's default), 1 = may get out, 2 = may not */
 	int respPreset;		/* mp 0.25: forced MP_MODE_RESPAWN_P_*, 0 = the mode's own */
 	int swapPreset;		/* mp 0.25: forced MP_MODE_SWAP_P_*, 0 = the mode's own */
 } gMark;
@@ -173,6 +174,7 @@ void MpMarkResetSeconds(int mode, int seconds)
 	gMark.firstPick = -1;
 	gMark.lastCop = -1;
 	gMark.have = gMark.timer != MP_MODE_TIMER_NONE;
+	gMark.exitRule = MpModeAllowsExit(mode) ? 1 : 2;	/* the host says the default until told otherwise */
 	gMark.respPreset = 0;
 	gMark.swapPreset = 0;
 	MpModeSetRulePresets(0, 0);
@@ -191,6 +193,25 @@ void MpMarkSetRulePresets(int respawnPreset, int swapPreset)
 	}
 
 	MpModeSetRulePresets(respawnPreset, swapPreset);
+}
+
+int MpMarkExitAllowed(void)
+{
+	if (gMark.exitRule == 0)
+		return MpModeAllowsExit(gMark.mode);
+
+	return gMark.exitRule == 1;
+}
+
+void MpMarkSetExitAllowed(int allowed)
+{
+	int rule = allowed ? 1 : 2;
+
+	if (gMark.exitRule != rule)
+	{
+		gMark.exitRule = rule;
+		gMark.revision++;
+	}
 }
 
 static int MpMarkOneClock(void)
@@ -759,6 +780,16 @@ int MpMarkOut(int playerId, unsigned rnd)
 	return 0;	/* fewer than two left: the next tick ends it void */
 }
 
+int MpMarkBombWreck(int playerId)
+{
+	if (gMark.phase != MP_MARK_PHASE_LIVE || gMark.timer != MP_MODE_TIMER_SHARED ||
+		!MpMarkIdOk(playerId) || playerId != gMark.marked || !MpMarkIn(playerId))
+		return 0;
+
+	MpMarkEnd(-1, MP_MARK_END_CLOCK);	/* the holder (still `marked`) loses, as at 0:00 */
+	return MP_MARK_EV_END;
+}
+
 int MpMarkForceEnd(void)
 {
 	if (gMark.timer == MP_MODE_TIMER_NONE ||
@@ -846,6 +877,8 @@ int MpMarkBuild(unsigned char* out, int cap)
 	h.countdownDs = (uint16_t)MpMarkDs(gMark.countdownMs);
 	h.endReason = (uint8_t)(gMark.phase == MP_MARK_PHASE_ENDED ? gMark.endReason : MP_MARK_END_NONE);
 	h.flags = (uint8_t)(gMark.timer == MP_MODE_TIMER_GETAWAY && gMark.dmgLive ? MP_MARK_F_DAMAGE : 0);
+	if (gMark.exitRule != 0)
+		h.flags |= (uint8_t)(MP_MARK_F_EXIT_SET | (gMark.exitRule == 2 ? MP_MARK_F_NO_EXIT : 0));
 	h.flags |= (uint8_t)((gMark.respPreset << MP_MARK_F_RESP_SHIFT) | (gMark.swapPreset << MP_MARK_F_SWAP_SHIFT));
 	memcpy(out, &h, sizeof(h));
 
@@ -906,6 +939,8 @@ int MpMarkApply(const unsigned char* p, int len)
 	gMark.countdownMs = (int)h.countdownDs * 100;
 	gMark.endReason = h.endReason;
 	gMark.dmgLive = (h.flags & MP_MARK_F_DAMAGE) ? 1 : 0;
+	/* an older host never says: the mode's own default (MpMarkExitAllowed) */
+	gMark.exitRule = (h.flags & MP_MARK_F_EXIT_SET) ? ((h.flags & MP_MARK_F_NO_EXIT) ? 2 : 1) : 0;
 	gMark.respPreset = (h.flags & MP_MARK_F_RESP_MASK) >> MP_MARK_F_RESP_SHIFT;
 	gMark.swapPreset = (h.flags & MP_MARK_F_SWAP_MASK) >> MP_MARK_F_SWAP_SHIFT;
 	MpMarkSetRulePresets(gMark.respPreset, gMark.swapPreset);

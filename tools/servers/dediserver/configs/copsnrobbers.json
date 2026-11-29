@@ -18,6 +18,7 @@
   "cop_difficulty": 1,
   "cop_immunity": false,
   "invulnerable": false,
+  "allow_exit_car": false,
   "time_of_day": "day",
   "weather": "clear",
   "announce_joins": true,

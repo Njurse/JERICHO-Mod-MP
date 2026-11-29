@@ -149,6 +149,20 @@ int  MpMarkDamageLive(void);		/* host: this round's meter follows reported damag
  * the player is not in the round. `rnd` picks a new marked player. */
 int  MpMarkOut(int playerId, unsigned rnd);
 
+/* Car Bomb Tag (mp 0.25), host: `playerId` wrecked their car while holding the
+ * bomb, so it goes off now -- the round ends exactly as when the fuse reaches
+ * 0:00 (MP_MARK_END_CLOCK, the holder still `marked`, no winner), so every peer
+ * shows the same explosion and "blew up" line. Anyone else's wreck is a plain
+ * respawn and this returns 0, as it does outside a LIVE Car Bomb Tag round. */
+int  MpMarkBombWreck(int playerId);
+
+/* mp 0.25: may players get out of their car in this match? The host's / dedi's word
+ * when JPMK carried it (MP_MARK_F_EXIT_SET), else the mode's default
+ * (MpModeAllowsExit). MpMarkSetExitAllowed is the host's: it rides every JPMK the
+ * host builds from then on (a reset puts the mode's default back). */
+int  MpMarkExitAllowed(void);
+void MpMarkSetExitAllowed(int allowed);
+
 /* mp 0.25: force a shared respawn / car-swap preset for this match (mp_mode.h
  * MP_MODE_RESPAWN_P_*, MP_MODE_SWAP_P_*; 0 = the mode's own). Host only: it rides every
  * JPMK from then on, and every peer applies it (MpModeSetRulePresets). */

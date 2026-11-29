@@ -64,6 +64,12 @@ DEFAULTS = {
     "allow_cheats": None,      # the pause menu's cheats (immunity, invulnerability,
                                # respawn, super turbo, instant car change): null = the
                                # mode's default (on in Take a Ride only), true/false forces
+    "allow_exit_car": None,    # may players get out of their car (mp 0.25): null = the
+                               # mode's default (Take a Ride only; Fox n Hounds, Car Bomb
+                               # Tag and Cops n Robbers keep everyone in), true/false forces.
+                               # Sent on JPMK (MP_MARK_F_EXIT_SET / NO_EXIT); the clients
+                               # lock the get-out button, and an on-foot row in a locked
+                               # match is never counted (mark_carstate_round)
     "respawn_preset": None,    # shared respawn rule for the round modes (mp 0.25, mp_mode.h):
                                # "free" (anytime) | "round" (held between rounds: today's
                                # default) | "delay" (Respawn in 5) | "between" (out until the
@@ -528,7 +534,9 @@ class Dedicated:
         self.mark = markref.MarkReferee(self.round.gamemode, mode_minutes(cfg),
                                         markref.clamp_intermission_s(cfg.get("intermission_s", 8)),
                                         mode_seconds(cfg, self.round.gamemode))
+        self.mark.set_exit_allowed(exit_allowed_for(cfg, self.round.gamemode))
         self.mark.set_rule_presets(*rule_presets_for(cfg))
+        self.on_foot_warned = set()   # players told off for an on-foot row in a no-exit match
         if not self.mark.active:
             self.round.begin()
         self.round_sent = -1     # the revision last broadcast
@@ -678,7 +686,9 @@ class Dedicated:
             self.mark = markref.MarkReferee(gid, mode_minutes(self.cfg),
                                             markref.clamp_intermission_s(self.cfg.get("intermission_s", 8)),
                                             mode_seconds(self.cfg, gid))
+            self.mark.set_exit_allowed(exit_allowed_for(self.cfg, gid))
             self.mark.set_rule_presets(*rule_presets_for(self.cfg))
+            self.on_foot_warned = set()
             if not self.mark.active:
                 self.round.begin()
             self.round_sent = -1
@@ -1041,6 +1051,20 @@ class Dedicated:
                     self.log.info("mark: round %d over - the marked player is out" % self.round.number)
                 elif ev & markref.EV_MOVED:
                     self.log.info("mark: the marked player is out - player %d is marked now" % self.mark.marked)
+            # mp 0.25 Car Bomb Tag: the holder wrecked -- the bomb goes off now
+            # (MpHostBombWreck). bomb_wreck ignores anyone but the live holder.
+            if flags & m.CARSTATE_BOMB_WRECK and self.mark.bomb_wreck(pid) & markref.EV_END:
+                self.round.end()
+                self.log.info("mark: round %d over - player %d wrecked holding the bomb and it went off"
+                              % (self.round.number, pid))
+                changed = True
+            # mp 0.25: nobody gets out of their car in a no-exit match. The client
+            # locks the button; a row that says on foot anyway (an older client) is
+            # logged once per player, and mark_carstate_round never scores it.
+            if model == 0xFF and self.mark.exit_allowed is False and pid not in self.on_foot_warned:
+                self.on_foot_warned.add(pid)
+                self.log.warning("player %d is on foot in a match that does not allow getting out "
+                              "(an older client?)" % pid)
         if changed:
             self.broadcast_mark_if_due()
             self.broadcast_round_if_changed()
@@ -2120,6 +2144,9 @@ def parse_args(argv):
     ap.add_argument("--allow-cheats", dest="allow_cheats", action="store_true", default=None,
                     help="players may use the pause menu's cheats (default: Take a Ride only)")
     ap.add_argument("--no-cheats", dest="allow_cheats", action="store_false")
+    ap.add_argument("--allow-exit-car", dest="allow_exit_car", action="store_true", default=None,
+                    help="players may get out of their car (default: Take a Ride only)")
+    ap.add_argument("--no-exit-car", dest="allow_exit_car", action="store_false")
     ap.add_argument("--time-of-day", choices=TIMES_OF_DAY, help="session time of day (default day)")
     ap.add_argument("--weather", choices=WEATHERS, help="session weather (default clear)")
     ap.add_argument("--log-level", choices=sorted(LEVELS))
@@ -2210,6 +2237,15 @@ def cheats_for(cfg, gamemode):
     return bool(v)
 
 
+def exit_allowed_for(cfg, gamemode):
+    """allow_exit_car from the config (true/false), or the mode's default when it is
+    null / absent: Take a Ride only (mp_mode.c MpModeAllowsExit). mp 0.25."""
+    v = cfg.get("allow_exit_car")
+    if v is None:
+        return bool(m.mode_allows_exit(int(gamemode)))
+    return bool(v)
+
+
 def rule_presets_for(cfg):
     """(respawn_preset, swap_preset) ids from the config's names (mp 0.25); 0 = the mode's own.
     An unknown name is ignored (0), as the in-game host's ini does."""
@@ -2285,6 +2321,7 @@ def build_config(argv):
         ("idle_drop_s", "idle_drop_s"), ("cops", "cops"),
         ("cop_difficulty", "cop_difficulty"), ("cop_immunity", "cop_immunity"),
         ("invulnerable", "invulnerable"), ("allow_cheats", "allow_cheats"),
+        ("allow_exit_car", "allow_exit_car"),
         ("time_of_day", "time_of_day"), ("weather", "weather"),
         ("log_level", "log_level"), ("log_file", "log_file"),
         ("master", "master"), ("master_name", "master_name"),

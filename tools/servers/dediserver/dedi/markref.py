@@ -101,6 +101,10 @@ class MarkReferee:
         # kept across reset() so a new mode keeps the server's setting.
         self.intermission_total_ms = (clamp_intermission_s(intermission_s) * 1000
                                       if intermission_s is not None else INTERMISSION_MS)
+        # mp 0.25: may players get out of their car (MP_MARK_F_EXIT_SET / NO_EXIT)?
+        # The server's config (core.exit_allowed_for) when it sets one, else the
+        # mode's default (MpMarkResetSeconds / MpModeAllowsExit). None = say nothing.
+        self.exit_override = None
         # mp 0.25: forced shared respawn / car-swap presets (MpMarkSetRulePresets); 0 = the
         # mode's own. Kept across reset() like the exit rule: the server's word.
         self.resp_preset = 0
@@ -117,10 +121,19 @@ class MarkReferee:
             self.resp_preset, self.swap_preset = r, s
             self.revision += 1
 
+    def set_exit_allowed(self, allowed):
+        """MpMarkSetExitAllowed: the server's word, kept across reset()."""
+        self.exit_override = None if allowed is None else bool(allowed)
+        if self.exit_override is not None and self.exit_allowed != self.exit_override:
+            self.exit_allowed = self.exit_override
+            self.revision += 1
+
     def reset(self, gamemode, minutes, seconds=None):
         """`seconds` (mp 0.25) wins over `minutes` when given."""
         self.gamemode = int(gamemode)
         self.timer = m.mode_timer(self.gamemode)
+        self.exit_allowed = (self.exit_override if self.exit_override is not None
+                             else bool(m.mode_allows_exit(self.gamemode)))
         self.wait_min = m.mode_wait_min(self.gamemode)
         self.wait_cars = m.mode_wait_cars(self.gamemode)
         self.first_sec = m.mode_first_countdown(self.gamemode)
@@ -511,6 +524,16 @@ class MarkReferee:
             return self._marked_gone(rnd, m.MARK_END_BUST)
         return 0
 
+    def bomb_wreck(self, pid):
+        """MpMarkBombWreck (mp 0.25): Car Bomb Tag -- the holder wrecked, so the bomb
+        goes off now, ending the round exactly as the fuse reaching 0:00 does (the
+        holder stays marked and loses, no winner). Anyone else: 0."""
+        if (self.phase != m.MARK_PHASE_LIVE or self.timer != m.MODE_TIMER_SHARED
+                or pid < 0 or pid != self.marked or not self._in(pid)):
+            return 0
+        self._end(-1, m.MARK_END_CLOCK)
+        return EV_END
+
     def force_end(self):
         """MpMarkForceEnd: end a LIVE or COUNTDOWN round now (void)."""
         if not self.active or self.phase not in (m.MARK_PHASE_LIVE, m.MARK_PHASE_COUNTDOWN):
@@ -560,6 +583,8 @@ class MarkReferee:
     def to_bytes(self):
         end = self.end_reason if self.phase == m.MARK_PHASE_ENDED else m.MARK_END_NONE
         flags = m.MARK_F_DAMAGE if (self.timer == m.MODE_TIMER_GETAWAY and self.dmg_live) else 0
+        if self.exit_allowed is not None:
+            flags |= m.MARK_F_EXIT_SET | (0 if self.exit_allowed else m.MARK_F_NO_EXIT)
         flags |= (self.resp_preset << m.MARK_F_RESP_SHIFT) | (self.swap_preset << m.MARK_F_SWAP_SHIFT)
         if self.timer == m.MODE_TIMER_GETAWAY:   # the getaway's row carries the heat meter
             rows = [(pid, self.heat if pid == self.marked else 0, self._flags(pid))

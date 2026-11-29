@@ -230,6 +230,31 @@ int MpOnFrame(void* userdata, void* args)
 	 * cleared the frame after the session ends). */
 	gJerPauseRestartAsRespawn = gMp.running ? 1 : 0;
 
+	/* mp 0.25: NO GETTING OUT OF THE CAR in a match that keeps everyone in theirs
+	 * (Fox n Hounds, Car Bomb Tag, Cops n Robbers by default; the host's / dedi's
+	 * word on JPMK wins, MpMarkExitAllowed). The engine's own exit lock
+	 * (handling.c gBlockPlayerExit) covers the get-out button and the dedicated
+	 * exit key alike; it is released the frame the session or the rule ends. */
+	{
+		extern int gBlockPlayerExit;
+		static int exitLocked;
+		int lock = 0;
+
+		if (gMp.running)
+			lock = (MpMarkHaveState() && MpMarkMode() == gMp.gamemode) ? !MpMarkExitAllowed()
+				: !MpModeAllowsExit(gMp.gamemode);
+
+		if (lock != exitLocked)
+		{
+			exitLocked = lock;
+			gBlockPlayerExit = lock;
+
+			if (gMpCtx != NULL)
+				gMpCtx->jer_log(gMpCtx, "[mp] get out of the car: %s (mode %d)\n",
+					lock ? "locked for this match" : "allowed", gMp.gamemode);
+		}
+	}
+
 	/* NO BACKSPACE / MAP FAST-FORWARD IN A SESSION. The engine offers it two ways:
 	 * BACKSPACE (a debug/cutscene convenience, redriver2_psxpc.cpp) and the
 	 * fullscreen map, which sets FastForward every frame it is open (overlay.c).

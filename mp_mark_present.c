@@ -971,6 +971,30 @@ void MpHostBenchOut(int id, const char* how)
 	MpHostSendRound(-1);
 }
 
+/* mp 0.25, host: Car Bomb Tag -- `id` wrecked while holding the bomb, so it goes
+ * off now: the round ends exactly as it does when the fuse reaches 0:00 (the
+ * holder loses, every peer blows the car up). Ignored unless `id` really is the
+ * holder of a LIVE bomb round (MpMarkBombWreck), so a stale or forged row cannot
+ * end a round. dedi/core.py mark_carstate_round is the server's twin. */
+void MpHostBombWreck(int id, const char* how)
+{
+	if (!MpIsHost() || MpModeTimerKind(gMp.gamemode) != MP_MODE_TIMER_SHARED || !MpMarkHaveState() ||
+		MpMarkMode() != gMp.gamemode)
+		return;
+
+	if (!(MpMarkBombWreck(id) & MP_MARK_EV_END))
+		return;
+
+	MpRoundEnd();
+
+	if (gMpCtx != NULL)
+		gMpCtx->jer_log(gMpCtx, "[mp] mark: round %d over - player %d wrecked holding the bomb and it went off (%s)\n",
+			MpRoundNumber(), id, how);
+
+	MpHostSendMark(-1);
+	MpHostSendRound(-1);
+}
+
 /* v24, host: the round side of a client's carstate row, after the forged-row check
  * (MpHandleCarState). MP_CARSTATE_OUT benches the sender; in Cops n Robbers the
  * getaway's own totalDamage / maxDamage move the meter (this replaced MP_TAG_DAMAGE). */
@@ -981,6 +1005,9 @@ void MpHostCarRowRound(int from, const MP_CARSTATE_ENTRY* e)
 
 	if ((e->flags & MP_CARSTATE_OUT) && MpMarkInRound(from))
 		MpHostBenchOut(from, "carstate");
+
+	if ((e->flags & MP_CARSTATE_BOMB_WRECK) && from == MpMarkMarked())
+		MpHostBombWreck(from, "carstate");
 
 	if (e->model == MP_CARSTATE_NO_CAR || !(e->flags & MP_CARSTATE_HAS_BODY) || e->maxDamage == 0)
 		return;	/* on foot / no body: no damage to read */
@@ -1798,6 +1825,7 @@ static void MpMarkRoundReset(void)
 	jer_carglow_clear();
 	MpClearDeathState();
 	gMpRespawnOut = 0;		/* v24: everyone is back in at the countdown */
+	gMpRespawnBomb = 0;		/* mp 0.25: a bomb wreck is answered by this reset too */
 	gMpRespawnDelayArmed = 0;
 
 	if (me == NULL || me->carId < 0 || me->carId >= MAX_CARS)

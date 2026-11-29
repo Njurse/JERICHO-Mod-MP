@@ -666,6 +666,69 @@ def check_out(tmp):
         server.stop.set()
 
 
+def check_bomb_wreck(tmp):
+    """mp 0.25 Car Bomb Tag: a wreck WITH the bomb (MP_CARSTATE_BOMB_WRECK on the
+    holder's row) sets it off -- ENDED, END_CLOCK, the holder still marked, no winner.
+    The flag on anyone else's row does nothing (their wreck is a plain respawn)."""
+    server = server_for(tmp, gamemode=m.GAMEMODE_BOMBTAG, mode_time_s=90)
+    try:
+        socks = {}
+        for i, name in enumerate(("Ada", "Bea", "Cy")):
+            socks[i + 1] = connect(server, name)
+            frames_until(socks[i + 1], m.TAG["mark"])
+        for s in socks.values():
+            pick(s)
+        check("bomb wreck: three picks land", all(wait_ready(server, p) for p in socks))
+        check("bomb wreck: the 90 s fuse from mode_time_s", server.mark.seconds == 90, server.mark.seconds)
+        server._mark_step(0)
+        server._mark_step(5000)
+        holder = server.mark.marked
+        other = [p for p in socks if p != holder][0]
+        check("bomb wreck: live, a holder", server.mark.phase == m.MARK_PHASE_LIVE and holder in socks)
+        m.send_frame(socks[other], m.TAG["carstate"],
+                     carstate(other, 0, 0, flags=1 | m.CARSTATE_BOMB_WRECK))
+        settle(server, list(socks.values()))
+        check("bomb wreck: the flag from a non-holder is ignored",
+              server.mark.phase == m.MARK_PHASE_LIVE and server.mark.marked == holder,
+              (server.mark.phase, server.mark.marked))
+        m.send_frame(socks[holder], m.TAG["carstate"],
+                     carstate(holder, 0, 0, flags=1 | m.CARSTATE_BOMB_WRECK))
+        settle(server, list(socks.values()))
+        check("bomb wreck: the holder's wreck sets the bomb off (ENDED, END_CLOCK, holder marked, no winner)",
+              server.mark.phase == m.MARK_PHASE_ENDED and server.mark.end_reason == m.MARK_END_CLOCK and
+              server.mark.marked == holder and server.mark.winner == -1,
+              (server.mark.phase, server.mark.end_reason, server.mark.marked, server.mark.winner))
+        for s in socks.values():
+            m.send_frame(s, m.TAG["leave"], b"")
+            s.close()
+    finally:
+        server.stop.set()
+
+
+def check_exit_rule(tmp):
+    """mp 0.25: JPMK says whether players may get out of their car. The round modes
+    lock it by default, allow_exit_car forces it, and Take a Ride sends no JPMK."""
+    for gm, cfg_val, want_no_exit in ((m.GAMEMODE_FOXHOUNDS, None, True),
+                                      (m.GAMEMODE_BOMBTAG, None, True),
+                                      (m.GAMEMODE_COPSROBBERS, None, True),
+                                      (m.GAMEMODE_BOMBTAG, True, False),
+                                      (m.GAMEMODE_BOMBTAG, False, True)):
+        server = server_for(tmp, gamemode=gm, allow_exit_car=cfg_val)
+        try:
+            s = connect(server, "Exa")
+            mk = last_mark(s)
+            flags = mk["flags"] if mk else 0
+            check("exit rule: mode %d allow_exit_car=%r -> EXIT_SET and NO_EXIT=%s" % (gm, cfg_val, want_no_exit),
+                  mk is not None and bool(flags & m.MARK_F_EXIT_SET) and
+                  bool(flags & m.MARK_F_NO_EXIT) == want_no_exit, flags)
+            m.send_frame(s, m.TAG["leave"], b"")
+            s.close()
+        finally:
+            server.stop.set()
+    check("exit rule: Take a Ride allows getting out by default", m.mode_allows_exit(0)
+          and d.exit_allowed_for({}, 0) and not d.exit_allowed_for({}, m.GAMEMODE_BOMBTAG))
+
+
 def main():
     tmp = tempfile.mkdtemp()
     check_minutes(tmp)
@@ -673,6 +736,8 @@ def main():
     check_bombtag(tmp)
     check_copsrobbers(tmp)
     check_out(tmp)
+    check_bomb_wreck(tmp)
+    check_exit_rule(tmp)
     check_mark_loop(tmp)
     check_take_a_ride(tmp)
     print("%d failure(s)" % fails)

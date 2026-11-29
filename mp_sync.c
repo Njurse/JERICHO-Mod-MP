@@ -2063,6 +2063,10 @@ void MpSendOwnCarState(void)
 	if (gMpRespawnOut)
 		e.flags |= MP_CARSTATE_OUT;
 
+	/* mp 0.25 Car Bomb Tag: wrecked with the bomb -- the host sets it off */
+	if (gMpRespawnBomb)
+		e.flags |= MP_CARSTATE_BOMB_WRECK;
+
 	if (cp != NULL)
 	{
 		/* v24: the car's damage and wreck point (Cops n Robbers' meter reads the

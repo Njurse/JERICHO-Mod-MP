@@ -84,6 +84,17 @@ cheats. `null` (the default) follows the current mode: on in Take a Ride, off in
 every contest, re-decided whenever a vote changes the mode. `true` or `false` forces
 it for every mode.
 
+`"allow_exit_car"` (mp 0.25) decides whether players may get out of their car.
+`null` (the default) follows the current mode: allowed in Take a Ride, locked in Fox
+n Hounds, Car Bomb Tag and Cops n Robbers. `true` or `false` forces it. The rule rides
+every round snapshot (JPMK flags `MP_MARK_F_EXIT_SET` / `MP_MARK_F_NO_EXIT`) and the
+clients lock the get-out button from it; an on-foot row in a locked match is logged.
+CLI: `--allow-exit-car` / `--no-exit-car`.
+
+In Car Bomb Tag a wreck respawns the player as usual, unless they hold the bomb: then
+the bomb goes off and the round ends exactly as when the fuse runs out
+(`MP_CARSTATE_BOMB_WRECK` on the holder's row; the server checks they really hold it).
+
 CLI flags override the config file. The config file is optional — with none, the
 built-in defaults are used.
 

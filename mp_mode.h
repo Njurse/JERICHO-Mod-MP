@@ -327,6 +327,12 @@ const char* MpModeCarChangeRefusal(int mode, int roundRunning);
  * Respawn as this car) are Take a Ride's alone; every other mode is a contest. */
 int MpModeAllowsCheats(int mode);
 
+/* mp 0.25: may a player get out of their car? Take a Ride (no timer) only; Fox n
+ * Hounds, Car Bomb Tag and Cops n Robbers keep everyone in their car. This is the
+ * DEFAULT: the host / dedi's word on JPMK (MP_MARK_F_EXIT_SET) wins, see
+ * MpMarkExitAllowed. */
+int MpModeAllowsExit(int mode);
+
 /* Narrow a picker's (slot, model) list in place; returns the new count. Mode 0
  * returns `count` untouched. */
 int MpModeFilterCarPool(int mode, int city, int* slots, int* models, int count);

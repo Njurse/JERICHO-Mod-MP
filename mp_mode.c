@@ -504,6 +504,11 @@ int MpModeAllowsCheats(int mode)
 	return mode == MP_GAMEMODE_TAKEADRIDE;
 }
 
+int MpModeAllowsExit(int mode)
+{
+	return MpModeTimerKind(mode) == MP_MODE_TIMER_NONE;
+}
+
 const char* MpModeCarChangeRefusal(int mode, int roundRunning)
 {
 	if (MpModeCarSwapPolicy(mode) == MP_MODE_SWAP_LOCKED && roundRunning)

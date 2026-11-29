@@ -82,6 +82,13 @@ static int gMpRespawnDelayShown;	/* the "Respawn in N" second last noticed */
 static int gMpRespawnDelayNow;		/* the delayed respawn itself is running */
 
 int gMpRespawnOut;		/* v24 MP_MODE_RESPAWN_NONE: out until the next COUNTDOWN */
+int gMpRespawnBomb;		/* mp 0.25 Car Bomb Tag: wrecked with the bomb, waiting for it to go off */
+static unsigned gMpRespawnBombFrame;	/* ...since this frame (MpRespawnBombTick gives up after a while) */
+static int gMpRespawnBombGaveUp = -1;	/* the mark seq a wait timed out in: no second wait for that holder */
+
+/* How long a bomb-holder's wreck waits for the host to set the bomb off before it
+ * respawns as any other wreck would (an older host or dedi that never will). */
+#define MP_BOMB_WRECK_WAIT_FRAMES	120
 int gMpSpectating;		/* v24: benched (WAITING / OUT), the camera on another car */
 int gMpSpectateCar = -1;		/* the car slot the camera was last put on */
 int gMp321Count;			/* v24 engine-style 3-2-1 (MpMarkDrawOverlay): the digit, 0 = none */
@@ -266,7 +273,7 @@ int MpOnDeathHeld(void* userdata, void* args)
 	if (a == NULL || a->playerId != 0 || !gMp.running)
 		return JER_RESULT_CONTINUE;
 
-	if (gMpRespawnOut || gMpRespawnDelayArmed || gMpRespawnDeferred)
+	if (gMpRespawnOut || gMpRespawnDelayArmed || gMpRespawnDeferred || gMpRespawnBomb)
 		a->held = 1;
 
 	return JER_RESULT_CONTINUE;
@@ -514,7 +521,50 @@ static int MpRespawnRoundLive(void)
 /* v24: out, or waiting for the delayed respawn -- the pause menu's respawn is refused. */
 static int MpRespawnWaiting(void)
 {
-	return gMpRespawnOut || gMpRespawnDelayArmed;
+	return gMpRespawnOut || gMpRespawnDelayArmed || gMpRespawnBomb;
+}
+
+/* mp 0.25 Car Bomb Tag: is this death a wreck WITH THE BOMB -- a live bomb round,
+ * and we are the one holding it? Then it is no respawn: the bomb goes off. */
+static int MpRespawnIsBombWreck(void)
+{
+	MP_PLAYER* me = MpLocalPlayer();
+
+	return me != NULL && MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_SHARED && MpMarkHaveState() &&
+		MpMarkMode() == gMp.gamemode && MpMarkPhase() == MP_MARK_PHASE_LIVE &&
+		MpMarkInRound(me->id) && MpMarkMarked() == me->id && (int)MpMarkSeq() != gMpRespawnBombGaveUp;
+}
+
+/* Every frame: a bomb wreck is answered by the round ending (the host or the dedi
+ * sets the bomb off, MpHostBombWreck), and from then on it is an ordinary held death
+ * that the round reset repairs and places. If the round is still live after
+ * MP_BOMB_WRECK_WAIT_FRAMES, or the bomb is no longer ours, nobody is setting it off
+ * (an older host): respawn as any other wreck. */
+static void MpRespawnBombTick(void)
+{
+	MP_PLAYER* me;
+
+	if (!gMpRespawnBomb)
+		return;
+
+	me = MpLocalPlayer();
+
+	if (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_SHARED && MpMarkHaveState() &&
+		MpMarkMode() == gMp.gamemode && MpMarkPhase() == MP_MARK_PHASE_LIVE &&
+		me != NULL && MpMarkMarked() == me->id &&
+		(unsigned)(gMp.frame - gMpRespawnBombFrame) < MP_BOMB_WRECK_WAIT_FRAMES)
+		return;	/* still waiting for the host's word */
+
+	if (MpMarkPhase() == MP_MARK_PHASE_LIVE)
+		gMpRespawnBombGaveUp = (int)MpMarkSeq();	/* this holder's wrecks respawn from now on */
+
+	gMpRespawnBomb = 0;
+	gMpRespawnDeferred = 1;	/* held through ENDED / COUNTDOWN, or answered below */
+
+	if (gMpCtx != NULL)
+		gMpCtx->jer_log(gMpCtx, "[mp] bomb wreck: %s (phase %d) - the wreck is an ordinary held death now\n",
+			MpMarkPhase() != MP_MARK_PHASE_LIVE ? "the bomb went off" : "nobody set the bomb off",
+			MpMarkPhase());
 }
 
 /* v24 MP_MODE_RESPAWN_DELAY, every frame: "Respawn in N", then the placement. */
@@ -582,8 +632,14 @@ void MpRespawnHoldTick(void)
 		gMpRespawnHeldLogged = 0;
 		gMpRespawnDelayArmed = 0;
 		gMpRespawnOut = 0;
+		gMpRespawnBomb = 0;
 		return;
 	}
+
+	MpRespawnBombTick();
+
+	if (gMpRespawnBomb)
+		return;	/* the wreck stands until the bomb goes off */
 
 	/* v24: OUT lasts only while the round it happened in is live */
 	if (gMpRespawnOut && !(MpModeUsesTimer(gMp.gamemode) && MpMarkHaveState() &&
@@ -678,6 +734,33 @@ int MpRespawnAfterDeath(void)
 				"[mp] death in a session while mode %d holds respawn (phase %d) - game over refused, no respawn until the round resets\n",
 				gMp.gamemode, MpMarkPhase());
 		gMpRespawnHeldLogged = 1;
+
+		return 1;
+	}
+
+	/* CAR BOMB TAG (mp 0.25): a wreck WITH THE BOMB is not a respawn -- the bomb goes
+	 * off. The wreck stays where it is (the DEATH_HELD hold keeps the engine from
+	 * re-asking), the host ends the round as the fuse would (MpHostBombWreck: our own
+	 * car on a listen host, MP_CARSTATE_BOMB_WRECK on our rows to anyone else), every
+	 * peer blows the car up on ENDED, and the round reset repairs and places it.
+	 * Anyone else's wreck falls through to the ordinary respawn below. */
+	if (gMpRespawnBomb || MpRespawnIsBombWreck())
+	{
+		MP_PLAYER* bombMe = MpLocalPlayer();
+
+		MpClearDeathState();
+
+		if (!gMpRespawnBomb)
+		{
+			gMpRespawnBomb = 1;
+			gMpRespawnBombFrame = gMp.frame;
+
+			if (gMpCtx != NULL)
+				gMpCtx->jer_log(gMpCtx, "[mp] bomb wreck: wrecked holding the bomb - no respawn, the bomb goes off\n");
+
+			if (MpIsHost() && bombMe != NULL)
+				MpHostBombWreck(bombMe->id, "own car");
+		}
 
 		return 1;
 	}

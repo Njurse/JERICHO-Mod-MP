@@ -643,6 +643,11 @@ typedef struct MP_COLOR
 #define MP_CARSTATE_OUT		0x10	/* v24: the owner died in a mode with no respawn
 					 * (MP_MODE_RESPAWN_NONE) and is out until the
 					 * next round; the host benches them (MP_MARK_ENTRY_F_OUT) */
+#define MP_CARSTATE_BOMB_WRECK	0x20	/* mp 0.25 Car Bomb Tag: the owner wrecked while
+					 * holding the bomb and is waiting for it to go off;
+					 * the host / dedi ends the round as the fuse would
+					 * (MpMarkBombWreck). An older host ignores the bit
+					 * and the owner respawns after a short wait. */
 /* The body we are in now is the SAME `car_data` slot we last got out of (this
  * machine's slot -- the peers know which body they released for us). The owner
  * sets it whenever they walk back into the car they left, or use the pause menu's
@@ -945,6 +950,12 @@ enum
 /* MP_MARK.flags (v24) */
 #define MP_MARK_F_DAMAGE	0x01	/* Cops n Robbers: this round's meter follows the
 					 * getaway's real damage (its carstate rows) */
+/* mp 0.25: GET OUT OF THE CAR. EXIT_SET says the host / dedi sent the rule at all;
+ * without it (an older host) a peer falls back to the mode's own default,
+ * MpModeAllowsExit (Take a Ride only -- JPMK is never sent there anyway). With it,
+ * NO_EXIT = nobody may leave their car this match (the engine's gBlockPlayerExit). */
+#define MP_MARK_F_NO_EXIT	0x02
+#define MP_MARK_F_EXIT_SET	0x04
 /* mp 0.25: SHARED RESPAWN / CAR-SWAP PRESETS (mp_mode.h). The host / dedi's forced
  * presets for this match: bits 3..5 = respawn preset (MP_MODE_RESPAWN_P_*, 0 = the
  * mode's own), bits 6..7 = swap preset (MP_MODE_SWAP_P_*, 0 = the mode's own; 3 is the
