@@ -1031,7 +1031,7 @@ void MpLockstepFrame(void)
 	 * the model/page import can be exercised headlessly (inert unless
 	 * MP_TEST_JERICHO). */
 	{
-		const char* tj = getenv("MP_TEST_JERICHO");
+		const char* tj = MpEnvCached("MP_TEST_JERICHO");
 
 		if (tj != NULL && tj[0] != '0' && gMp.frame == 120)
 		{

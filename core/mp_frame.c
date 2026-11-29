@@ -48,6 +48,30 @@ struct PSXSCREEN;
 extern PSXSCREEN* pCurrScreen;
 extern PSXSCREEN PsxScreens[];
 
+/* getenv for the levers the per-frame paths read. An environment value cannot
+ * change while the game runs, and libc getenv scans the whole environment every
+ * call, so each name is looked up once (a missing variable is cached too) and
+ * the answer reused. A small fixed table: the name is a string literal, and a
+ * full table just falls back to getenv. */
+const char* MpEnvCached(const char* name)
+{
+	static struct { const char* name; const char* val; } tab[24];
+	int i;
+
+	for (i = 0; i < 24 && tab[i].name != NULL; i++)
+	{
+		if (strcmp(tab[i].name, name) == 0)
+			return tab[i].val;
+	}
+
+	if (i == 24)
+		return getenv(name);
+
+	tab[i].name = name;
+	tab[i].val = getenv(name);
+	return tab[i].val;
+}
+
 /* Boolean test levers that the per-frame paths read (the map census in MpOnFrame,
  * the pause census in the overlay). Resolved once, for the same reason: an
  * environment value cannot change while the game runs, and these are tested every
@@ -95,7 +119,7 @@ const char* gMpStage = "boot";
 static void MpWatchTick(void)
 {
 	static unsigned long lastMs;
-	const char* s = getenv("MP_WATCH");
+	const char* s = MpEnvCached("MP_WATCH");
 	unsigned long now;
 	int secs;
 
@@ -388,7 +412,7 @@ int MpOnFrame(void* userdata, void* args)
 	{
 		static unsigned long confirmAtMs = 0;
 		static int confirmDone = 0;
-		const char* s = getenv("MP_TEST_CITYCONFIRM");
+		const char* s = MpEnvCached("MP_TEST_CITYCONFIRM");
 
 		if (s != NULL && !confirmDone && gInFrontend && gMpCtx != NULL)
 		{
@@ -487,7 +511,7 @@ int MpOnFrame(void* userdata, void* args)
 	 * are checkable with no pad and no menu. Inert unless set. */
 	{
 		static unsigned long optAtMs = 0;
-		const char* s = getenv("MP_TEST_OPTIONS");
+		const char* s = MpEnvCached("MP_TEST_OPTIONS");
 
 		if (s != NULL && gMpCtx != NULL)
 		{
@@ -515,7 +539,7 @@ int MpOnFrame(void* userdata, void* args)
 	{
 		static int pedModelDone = 0;
 		static unsigned long pedModelWaitMs = 0;
-		const char* s = getenv("MP_TEST_PED_MODEL");
+		const char* s = MpEnvCached("MP_TEST_PED_MODEL");
 
 		if (s != NULL && !pedModelDone && gMpCtx != NULL &&
 		    (gMp.running || (!gInFrontend && gMp.gameStarted)))
@@ -556,7 +580,7 @@ int MpOnFrame(void* userdata, void* args)
 	 * Inert unless set. */
 	{
 		static unsigned long rsAtMs = 0;
-		const char* s = getenv("MP_TEST_RESPAWN");
+		const char* s = MpEnvCached("MP_TEST_RESPAWN");
 
 		if (s != NULL && gMpCtx != NULL)
 		{
@@ -586,7 +610,7 @@ int MpOnFrame(void* userdata, void* args)
 	 * rise, which a padless run does not cause). Inert unless set. */
 	{
 		static int felonyDone = 0;
-		const char* s = getenv("MP_TEST_FELONY");
+		const char* s = MpEnvCached("MP_TEST_FELONY");
 
 		if (s != NULL && !felonyDone && gMp.running && gMpCtx != NULL)
 		{
@@ -609,7 +633,7 @@ int MpOnFrame(void* userdata, void* args)
 	 * checkable without the host menu ever running. Inert unless set. */
 	{
 		static unsigned long rlAtMs = 0;
-		const char* s = getenv("MP_TEST_RULES");
+		const char* s = MpEnvCached("MP_TEST_RULES");
 
 		if (s != NULL && gMpCtx != NULL)
 		{
@@ -901,7 +925,7 @@ int MpOnDrawOverlay(void* userdata, void* args)
 	if (gMp.running)
 	{
 		static unsigned long openAtMs = 0;
-		const char* s = getenv("MP_OPENPAUSE");
+		const char* s = MpEnvCached("MP_OPENPAUSE");
 
 		if (s != NULL)
 		{

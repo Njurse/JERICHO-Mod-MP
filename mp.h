@@ -341,6 +341,7 @@ int  MpNetStart(void);			/* platform socket init; 1 = ok */
 void MpNetShutdown(void);		/* close every socket (SHUTDOWN hook) */
 void MpNetPoll(int waitMs);		/* service sockets (PRE_SIM/FRAME) */
 unsigned long MpNowMs(void);		/* monotonic milliseconds */
+const char* MpEnvCached(const char* name);	/* getenv, resolved once per name (per-frame levers) */
 int MpDebugOn(void);			/* is MP_DEBUG set? cached; safe to call per frame */
 const char* MpTestChatKey(void);	/* MP_TEST_CHATKEY, resolved once */
 const char* MpTestCarSelect(void);	/* MP_TEST_CARSELECT, resolved once */
