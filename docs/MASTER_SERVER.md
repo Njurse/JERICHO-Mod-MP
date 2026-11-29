@@ -63,10 +63,13 @@ one through the same `MpBeginJoinAsync` the LAN rows use. What was built:
   fetch runs when the screen OPENS, which is when a player wants fresh data, and
   again only on an explicit refresh. A timer nobody asked for would be a second
   cadence to keep honest for no gain.
-* `mp_net.c` holds the whole client (`MpOnlineSetMaster` / `MpOnlineRefresh` /
-  `MpOnlinePoll` / `MpOnlineCount` / `MpOnlineGet`). `mp_online` is NOT a separate
-  file on purpose: it needs mp_net.c's static socket helpers, and exposing
-  `SOCKET` through `mp.h` to split it out would be worse than the size.
+* The whole client lives in the transport's `net/` files (`MpOnlineSetMaster` /
+  `MpOnlineRefresh` / `MpOnlinePoll` / `MpOnlineCount` / `MpOnlineGet`):
+  `net/mp_net_online.c` (state, JSON reader, fetch), `net/mp_net_online_poll.c`
+  (ping probe, poll, accessors) and `net/mp_net_advert.c` (advertising this host).
+  They share the socket helpers through the private `net/mp_net_int.h`, so
+  `SOCKET` still does not leak into `mp.h`. (The `mp_net.c:NNN` line numbers
+  quoted elsewhere in this document predate the split.)
 * `mp_ui.c` builds the rows (`OnlineOnEnter`) and draws the table
   (`MpUiDrawOnline`), from `JER_EVENT_FRONTEND_DRAW` — see below.
 
