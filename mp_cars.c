@@ -197,8 +197,22 @@ static void MpCarMemoryNote(int city, int model, int palette)
 
 void MpCarMemoryLevelStart(void)
 {
+	extern int allowSpecSpooling;
+
 	sMpMemApplied = 0;
 	sMpMemFrames = 0;
+
+	/* THE SPECIAL SLOT STAYS PUT IN A SESSION. The engine re-spools the level's
+	 * special resident slot by map region whenever no car is using it (spool.c,
+	 * CheckSpecialSpool), and stock turns that off for two players for the same
+	 * reason it matters here: a player's car may be in that slot. In a session the
+	 * spool swaps the model under a slot that players resolve their cars to by
+	 * (city, model), at different times on different machines -- a player's special
+	 * (or the level's own) disappears between a respawn or a late join and the car
+	 * comes back as a different one. Fired at GAME_START, after InitSpecSpool and
+	 * before the first frame, so no region spool has started yet. */
+	if (MpIsActive())
+		allowSpecSpooling = 0;
 }
 
 /* Once a frame in a session: a fresh level puts the remembered car back. */
@@ -514,7 +528,9 @@ int MpResidentSlotForCar(int city, int model)
 
 		if (city < 0)
 		{
-			if (src < 0)
+			/* the session's own city, spelled -1: the level's slot, or the same city's
+			 * car loaded into a spare (carhacks names the source by index) */
+			if (src < 0 || (levelCity >= 0 && src == levelCity))
 				return slot;
 		}
 		else if (src == city || (src < 0 && city == levelCity))
@@ -1157,6 +1173,13 @@ int MpCarQueryCities(int* out, int max)
 int MpCarQueryLoad(int city, int model)
 {
 	JER_CARQ_LOAD_ARGS a;
+
+	/* -1 is mp's spelling of "the session's own city", which carhacks' loader refuses
+	 * as out of range. Name the city by index, so a session car this level does not
+	 * hold (a special such as Chicago 12, once the special slot holds something else)
+	 * can still be loaded rather than leaving the stand-in on for good. */
+	if (city < 0 && GameLevel >= 0 && GameLevel < 4)
+		city = GameLevel;
 
 	memset(&a, 0, sizeof(a));
 	a.city = city;

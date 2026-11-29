@@ -641,7 +641,7 @@ void MpHostSendRoster(void)
  * there is one, else the model EVERY machine independently assigns this player id
  * (MpAssignedCarModel) -- never the local player's model, which is what made two
  * machines simulate different cars for the same player. Writes the start record's
- * model and palette and, for the two slots the engine re-applies, wantedCar.
+ * model and palette (never wantedCar: see the note at the end).
  * Returns the model chosen.
  *
  * Shared by the level-init spawn (MpOnNetSpawn) and the late-joiner spawn: they
@@ -658,9 +658,8 @@ int MpSetStartCar(int slot, MP_PLAYER* p)
 	 *
 	 * When this player has not chosen yet, cid came from MpAssignedCarModel and is a
 	 * position in the SESSION, not a claim about this level: player 1 -> model 1, which
-	 * VEGAS has and CHICAGO does not. Writing that into the start record (and into
-	 * wantedCar[slot] below, which the engine applies as its last word before the level
-	 * runs) does not stay a number - the engine's own guard swaps it for resident slot 0
+	 * VEGAS has and CHICAGO does not. Writing that into the start record does not stay
+	 * a number - the engine's own guard swaps it for resident slot 0
 	 * ("car model 1 has no data in this level"), or silently hands the player the level's
 	 * own car of that number, which is exactly "it only did chicago 2 (domestic)".
 	 *
@@ -682,12 +681,20 @@ int MpSetStartCar(int slot, MP_PLAYER* p)
 		PlayerStartInfo[slot]->palette = (u_char)(p->palette >= 0 ? p->palette : 0);
 	}
 
-	/* wantedCar is 2 entries -- the local players' -- so only slots 0..1 fit. It is
-	 * the channel the engine re-applies as its LAST word before the level runs, and
-	 * the only place a remote slot's model can be corrected after something resets
-	 * it. Only a real choice goes in: see the guard above. */
-	if (chosen && slot >= 0 && slot < 2)
-		wantedCar[slot] = cid;
+	/* NOT wantedCar. wantedCar[0..1] are the engine's two LOCAL split-screen players,
+	 * and its level pass (SetupResidentModels, mission.c) does more than copy the
+	 * number into the start record: a model > 5 is written into the level's ONE
+	 * special resident slot, and a model the level does not list overwrites a
+	 * civilian slot. NET_SPAWN fires before LoadMission, so a REMOTE player's pick
+	 * landing in wantedCar[1] used to evict the special slot on this machine -- the
+	 * local player's own special pick (or the level's special, which other players
+	 * resolve to) was replaced by the remote car's model, the local car resolved to
+	 * nothing and InitPlayer fell back to resident slot 0: the wrong car. Which
+	 * remote player sat in engine slot 1 depended on who had picked when the level
+	 * loaded, which is why it was intermittent; a special the level does not hold
+	 * (Chicago 12) hit it every time it was involved. The start record above already
+	 * carries the remote model, and a car the level does not hold is carhacks'
+	 * import (and MpAdoptRemoteCar's re-model), never the special slot. */
 
 	return (cid >= 0) ? cid : (int)PlayerStartInfo[slot]->model;
 }

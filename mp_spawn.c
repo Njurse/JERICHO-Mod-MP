@@ -2932,6 +2932,16 @@ int MpOnNetSpawn(void* userdata, void* args)
 
 	sp->added = 0;
 
+	/* In a session the engine's second LOCAL player does not exist, so wantedCar[1]
+	 * must not name a car: the level pass that runs right after this hook
+	 * (SetupResidentModels) writes any model > 5 it finds there into the special
+	 * resident slot. A value left behind (an older build's remote pick, a split-screen
+	 * game before the session, a level restart that never visits the frontend) would
+	 * evict the special the local player or a peer is about to resolve to. Cleared
+	 * before the early return so a lone host is covered too. */
+	if (MpIsActive())
+		wantedCar[1] = -1;
+
 	if (!MpIsActive() || gMp.playerCount <= 1)
 		return JER_RESULT_CONTINUE;
 
