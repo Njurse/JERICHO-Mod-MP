@@ -260,7 +260,7 @@ void MpRejoinCancel(const char* why)
 	MpRolePicksForget("the city-change rejoin was cancelled");
 }
 
-static void MpRejoinArm(void)
+void MpRejoinArm(void)
 {
 	MP_PLAYER* me = MpLocalPlayer();
 	const char* host = MpJoinTarget();

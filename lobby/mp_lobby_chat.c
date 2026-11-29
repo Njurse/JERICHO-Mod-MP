@@ -146,7 +146,7 @@ void MpHandleLeave(int connIndex, const unsigned char* p, int len)
 /* The host removing a player. The only kick path: send the message AND keep
  * the teardown in one place by letting the kicked client drive it. Only the
  * host may kick, and only a non-zero player id (the host is id 0). */
-static void MpKickPlayerReason(int playerId, const char* reason)
+void MpKickPlayerReason(int playerId, const char* reason)
 {
 	struct
 	{

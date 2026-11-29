@@ -209,7 +209,7 @@ int MpMasterAdvertiseStatus(const char** why, const char** seenHost, const char*
 	return MP_ADV_ACKED;
 }
 
-static void MpAdvertReply(int status, const char* body)
+void MpAdvertReply(int status, const char* body)
 {
 	gAdvertBusy = 0;
 

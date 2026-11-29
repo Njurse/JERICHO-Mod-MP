@@ -103,7 +103,7 @@ static MP_ROT_STOP MpRotationNext(int city, int shape, int arena)
 	return MpRotStop(0);
 }
 
-static void MpRotWhere(const MP_ROT_STOP* s, char* out, int max)
+void MpRotWhere(const MP_ROT_STOP* s, char* out, int max)
 {
 	int c = (s->city >= 0 && s->city < MP_ROT_CITIES) ? s->city : 0;
 
@@ -114,7 +114,7 @@ static void MpRotWhere(const MP_ROT_STOP* s, char* out, int max)
 }
 
 /* A line from the host as the SERVER voice (no player row: MpHandleChat inks it). */
-static void MpHostSay(const char* text)
+void MpHostSay(const char* text)
 {
 	MP_CHAT c;
 
@@ -155,7 +155,7 @@ static int MpLVoteCityIndex(const char* w)
 /* vote.py parse_target: "city <city> [mp [0..3]]", "mp [0..3]", legacy "<city> [mp ..]".
  * The arena is checked against the city by the caller (MpArenaEveryoneHas).
  * Fills `to` from the current level for what the words leave out. 0 = bad. */
-static int MpLVoteParse(const char* args, MP_ROT_STOP* to)
+int MpLVoteParse(const char* args, MP_ROT_STOP* to)
 {
 	char buf[64], *w[5];
 	int n = 0, i = 0, city;
@@ -305,7 +305,7 @@ static void MpLVoteTally(char* out, int max)
 }
 
 /* "!vote ..." from `pid` (the host itself or a peer), on the HOST. */
-static void MpListenVote(int pid, const char* args)
+void MpListenVote(int pid, const char* args)
 {
 	char line[96], tally[48], where[24];
 	MP_PLAYER* pl = MpGetPlayer(pid);
@@ -541,7 +541,7 @@ static void MpKickPlayerFlags(int playerId, int flags)
 	MpSendConn(conn, MP_TAG_KICK, MP_FLAG_RELIABLE, &k, sizeof(k));
 }
 
-static void MpListenSwitch(const MP_ROT_STOP* to, const char* why)
+void MpListenSwitch(const MP_ROT_STOP* to, const char* why)
 {
 	char line[96], where[24];
 	int i;

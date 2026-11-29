@@ -223,7 +223,7 @@ void MpSendPickedCar(int model, int city)
  * model number passes straight through. -1 when unset. This is the ONE place the
  * slot/model ambiguity is resolved, so a slot picked on one machine becomes the
  * same model on the other. */
-static int MpPlayerCarModel(int car, int isSlot)
+int MpPlayerCarModel(int car, int isSlot)
 {
 	extern char carNumLookup[CITY_COUNT][10];
 
@@ -293,7 +293,7 @@ int MpCityFromWire(uint8_t wire)
 	return a.city;
 }
 
-static int MpPlayerCarCity(int city, int isSlot)
+int MpPlayerCarCity(int city, int isSlot)
 {
 	if (isSlot || city < 0)
 		return MP_CAR_CITY_SESSION;
@@ -361,7 +361,7 @@ uint32_t MpAdvertRules(void)
 
 /* Adopt a packed rule byte and remember it as in force. `how` names the carrier,
  * because "the rules are not what I set" is otherwise unattributable. */
-static void MpRulesAdopt(uint32_t packed, const char* how)
+void MpRulesAdopt(uint32_t packed, const char* how)
 {
 	int cops = MP_RULES_COPS(packed);
 	int invuln = MP_RULES_INVULN(packed);

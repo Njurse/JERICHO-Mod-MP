@@ -52,7 +52,7 @@ static void MpOnlinePingFailed(int index)
 			gOnline[index].host, gOnline[index].port);
 }
 
-static void MpOnlinePingReset(void)
+void MpOnlinePingReset(void)
 {
 	MpCloseSock(&gOnlinePingSock);
 
