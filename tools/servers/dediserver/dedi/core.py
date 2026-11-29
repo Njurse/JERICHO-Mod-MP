@@ -595,16 +595,17 @@ class Dedicated:
     def send_to(self, conn, tag, payload):
         _send(conn, tag, payload)
 
-    def send_server_chat(self, text, color=None, conn=None):
+    def send_server_chat(self, text, color=None, conn=None, skip=None):
         """Chat line(s) in the server's own voice (player id 0xFF), to one
         connection or everyone. A colour rides in the frame's reserved bytes, as
-        the motd's does."""
+        the motd's does. skip= omits a connection (the player we just kicked
+        already has the KICK text)."""
         ink = _ink_bytes(color) if color else (0, 0, 0)
         for line in str(text).split("\n"):
             for piece in _chat_chunks(line) or [b" "]:
                 frame = m.CHAT.pack(0xFF, ink[0], ink[1], ink[2], piece)
                 if conn is None:
-                    self.broadcast(frame, m.TAG["chat"])
+                    self.broadcast(frame, m.TAG["chat"], skip=skip)
                 else:
                     try:
                         self.send_to(conn, m.TAG["chat"], frame)
@@ -1512,6 +1513,10 @@ class Dedicated:
                     if idle_drop and silent >= idle_drop:
                         self.log.warning("player %d '%s' timed out (%.0fs silent)"
                                          % (pid, name, idle_drop))
+                        try:
+                            self.drop_idle(pid)
+                        except Exception:
+                            pass
                         break
                     try:
                         _send(conn, m.TAG["ping"],
@@ -1921,12 +1926,21 @@ class Dedicated:
     @staticmethod
     def kick_text(by, reason):
         """The text a kicked player sees, cut to fit the KICK tail (NUL included)
-        without splitting a UTF-8 character."""
-        text = "Kicked by %s: %s" % (by, " ".join(str(reason).split()))
+        without splitting a UTF-8 character. A reason is optional: without one
+        they still see "Kicked by <by>"."""
+        by = " ".join(str(by).split()) if by else "moderator"
+        reason = " ".join(str(reason).split()) if reason else ""
+        text = ("Kicked by %s: %s" % (by, reason)) if reason else ("Kicked by %s" % by)
         raw = text.encode("utf-8")[:m.KICK_TEXT_LEN - 1]
         return raw.decode("utf-8", "ignore")
 
-    def kick_player(self, pid, reason=None, by="admin", announce=True, rejoin=False):
+    @staticmethod
+    def kick_message(text):
+        """Cut an exact kick line to the tail (NUL included), safely."""
+        raw = " ".join(str(text).split()).encode("utf-8")[:m.KICK_TEXT_LEN - 1]
+        return raw.decode("utf-8", "ignore")
+
+    def kick_player(self, pid, reason=None, by="moderator", announce=True, rejoin=False, text=None):
         with self.lock:
             target = [(conn, c) for conn, c in self.clients.items() if c["id"] == pid]
 
@@ -1935,31 +1949,45 @@ class Dedicated:
 
         conn, c = target[0]
         reason = " ".join(str(reason).split()) if reason else ""
+        if text:
+            msg = self.kick_message(text)
+        else:
+            msg = self.kick_text(by, reason)
 
-        # The protocol already has this message, and the client handles it properly
-        # ("You were kicked by the host" then out to the frontend) -- so send that
-        # rather than just dropping the socket and leaving them guessing. With a
-        # reason, the optional text tail replaces the stock line (old clients read
-        # only the 4-byte head).
+        # Always attach the optional text tail (old clients read only the
+        # 4-byte head). The client shows it via jer_error, then leaves.
         # rejoin: KICK reserved[0] flag -- new clients reconnect on their own (and
         # keep their car); old ones just see the kick text.
         payload = m.KICK.pack(pid, m.KICK_FLAG_REJOIN if rejoin else 0, 0, 0)
         if rejoin:
             with self.lock:
                 self.rejoin_quiet[c["name"]] = time.monotonic() + REJOIN_QUIET_S
-        if reason:
-            payload += self.kick_text(by, reason).encode("utf-8").ljust(m.KICK_TEXT_LEN, b"\0")
+        payload += msg.encode("utf-8").ljust(m.KICK_TEXT_LEN, b"\0")
         try:
             self.send_to(conn, m.TAG["kick"], payload)
         except OSError:
             pass
 
-        why = (" by %s: %s" % (by, reason)) if reason else ""
+        if reason:
+            why = " by %s: %s" % (by, reason)
+        elif text:
+            why = ": %s" % msg
+        else:
+            why = " by %s" % by
         self.log.info("kicked player %d '%s' (%s)%s" % (pid, c["name"], c["addr"], why))
 
-        if reason and announce:
+        if announce and not rejoin:
+            if reason:
+                line = "%s was kicked by %s: %s" % (c["name"], by, reason)
+            elif text:
+                if text.lower().startswith("kicked "):
+                    line = "%s was %s" % (c["name"], text[0].lower() + text[1:])
+                else:
+                    line = "%s was kicked: %s" % (c["name"], text)
+            else:
+                line = "%s was kicked by %s" % (c["name"], by)
             try:
-                self.send_server_chat("%s was kicked%s" % (c["name"], why))
+                self.send_server_chat(line, skip=conn)
             except Exception:
                 pass
 
@@ -1974,7 +2002,20 @@ class Dedicated:
         except OSError:
             pass
 
-        return "kicked player %d '%s'%s" % (pid, c["name"], (": " + reason) if reason else "")
+        return "kicked player %d '%s'%s" % (pid, c["name"], (": " + reason) if reason else ((": " + msg) if text else ""))
+
+    def drop_idle(self, pid):
+        """The auto-idle path: tell them why, then half-close (same as a kick)."""
+        return self.kick_player(pid, text="Kicked for idling", by="auto-idle", announce=True)
+
+    def kick_all(self, text, announce=False):
+        """Kick every connected player with the same exact message."""
+        with self.lock:
+            pids = [c["id"] for c in self.clients.values()]
+        results = []
+        for pid in pids:
+            results.append(self.kick_player(pid, text=text, announce=announce))
+        return results
 
     def cmd_beacon(self, rest):
         arg = (rest or "").strip().lower()
@@ -2025,6 +2066,7 @@ class Dedicated:
 
     def cmd_stop(self, _rest):
         self.log.info("console: stop requested")
+        self.kick_all("Server shutting down")
         self.stop.set()
         self.readvertise_evt.set()       # wake the master loop so it unregisters now
         return "stopping (unregisters from the master, closes players)..."
@@ -2064,6 +2106,9 @@ class Dedicated:
                     break
                 threading.Thread(target=self.serve, args=(conn, addr), daemon=True).start()
         finally:
+            # Tell anyone still connected why the session is ending, while their
+            # serve threads can still deliver the KICK, then stop accepting.
+            self.kick_all("Server shutting down")
             self.stop.set()
             self.readvertise_evt.set()
             srv.close()

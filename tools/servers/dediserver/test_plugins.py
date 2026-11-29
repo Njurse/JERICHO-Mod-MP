@@ -268,7 +268,7 @@ def main():
         check("!kick takes a reason after a spaced name",
               out[-1][1] == "kicked player 5 'Big Mouth': too loud", out)
         check("chat is told the reason",
-              any(c is None and "Big Mouth was kicked by admin Bob: too loud" in t for c, t in out), out)
+              any(c is None and "Big Mouth was kicked by moderator Bob: too loud" in t for c, t in out), out)
 
         # -- !vote: a majority of the connected players switches the city
         import json

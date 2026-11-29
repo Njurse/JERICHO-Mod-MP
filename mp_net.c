@@ -1583,13 +1583,25 @@ static void MpDropConn(int idx, const char* why)
 	 * server that was never reached from one that dropped a running match. */
 	if (gMp.role == MP_ROLE_CLIENT && !gMp.leaving)
 	{
-		jer_error("Lost the server %s (%s)",
-			gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost,
-			MpStageName(gConn[idx].hsStage));
+		const char* peer = gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost;
 
-		jer_console_log("lost the server %s (%s)",
-			gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost,
-			MpStageName(gConn[idx].hsStage));
+		/* A KICK already raised jer_error and set gMp.leaving, so this path
+		 * is only a bare drop. Name the why: "timeout" is the auto-idle /
+		 * silent-peer case; anything else is more useful than the stage
+		 * alone (which cannot say *why* the socket died). */
+		if (why != NULL && strcmp(why, "timeout") == 0)
+			jer_error("Disconnected: timed out");
+		else if (why != NULL && why[0] != '\0')
+			jer_error("Lost the server %s (%s)", peer, why);
+		else
+			jer_error("Lost the server %s (%s)", peer, MpStageName(gConn[idx].hsStage));
+
+		if (why != NULL && strcmp(why, "timeout") == 0)
+			jer_console_log("disconnected: timed out");
+		else if (why != NULL && why[0] != '\0')
+			jer_console_log("lost the server %s (%s)", peer, why);
+		else
+			jer_console_log("lost the server %s (%s)", peer, MpStageName(gConn[idx].hsStage));
 		MpReturnToFrontend();
 	}
 
@@ -2056,9 +2068,22 @@ void MpNetPoll(int waitMs)
 		 * the "client was kicked for taking a few seconds to choose a car" fix. */
 		/* idle_drop_ms = 0 turns this off entirely: a stalled/very-busy peer is
 		 * then left connected rather than ejected mid-playtest (see mp.ini). */
-		if (gConn[i].used && gMp.config.idleDropMs > 0 &&
+		if (gConn[i].used && !gConn[i].closing && gMp.config.idleDropMs > 0 &&
 			MpElapsedMs(now, gConn[i].lastRecvMs) > (unsigned long)gMp.config.idleDropMs && !MpBusy() && gMp.running)
+		{
+			/* Host: tell the idle player why, flush the KICK, then half-close
+			 * so the frame is read before the socket dies. A client that
+			 * loses a silent server just drops with "Disconnected: timed out". */
+			if (gConn[i].hostSide && gConn[i].playerId > 0)
+			{
+				MpKickPlayerReason(gConn[i].playerId, "Kicked for idling");
+				MpFlushConn(i);
+				if (gConn[i].used)
+					MpConnShutdownGraceful(i);
+				continue;
+			}
 			MpDropConn(i, "timeout");
+		}
 	}
 
 	/* sample the delivery statistic LAST, so it sees this poll's arrivals */

@@ -150,7 +150,7 @@ static void MpHostModeCheckTick(void)
 
 			gMpClientMode[id] = 0;
 			gMpModeBadSince[id] = 0;
-			MpKickPlayer(id);
+			MpKickPlayerReason(id, "Kicked: game mode mismatch");
 			continue;
 		}
 
