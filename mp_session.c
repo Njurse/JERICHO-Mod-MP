@@ -643,9 +643,12 @@ int MpArenaEveryoneHas(int city, int arena)
 const char* MpArenaTitle(int city, int arena)
 {
 	static const char* const kBase[4] = { "MP 0", "MP 1", "MP 2", "MP 3" };
+	static const char* const kVegas[4] = { "Downtown", "The Lakes", "Ghost Town", "North Vegas" };
 
-	(void)city;
-	return (arena >= 0 && arena < 4) ? kBase[arena] : "MP ?";
+	if (arena < 0 || arena >= 4)
+		return "MP ?";
+
+	return (city == MP_ARENA_CITY_VEGAS) ? kVegas[arena] : kBase[arena];
 }
 
 /* JOIN / LEAVE SOUNDS (0.23.3). The frontend's own menu samples, which mp asks
