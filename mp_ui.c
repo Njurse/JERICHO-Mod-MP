@@ -10,8 +10,8 @@
  *   mp.mode     Single Player | Multiplayer | Back          (the take-a-ride question)
  *   mp.join     <LAN servers...> / Manual IP / Back
  *   mp.lobby    <players...> / Start Match (host) or Leave / Back
- *   mp.jmpoptions  Change Name | Enforce Mods | Strict Version | Super Turbo | Port / Back
- *   mp.name     10 character slots / Done / Back
+ *   mp.jmpoptions  Name (typed) | Preferred Character | Enforce Mods | ... | Port / Back
+ *   mp.name     first-run name prompt (typed field / Done / Back)
  *
  * "JMP Options" used to be an "Options" row INSIDE the LAN page. It moved up one
  * level because it is session configuration, not a LAN action: hosting, joining
@@ -124,18 +124,21 @@ static int MpMenuIs(int logical)
 
 static const char* const kModCheckNames[] = { "Off", "By ID", "By ID+Ver" };
 
-/* editor state */
-static char gNameEdit[11];
-static int  gNameInit;
+/* The player's name, TYPED in the same field widget as the manual address and
+ * the passwords (MP_TEXT_FIELD / MpUiManualType). gNameEdit is what the field
+ * types into; a commit copies it into gMp.config.playerName. */
+static char gNameEdit[MP_NAME_MAX];
+static int  gNameSetupPrompt;	/* 1 while the first-run name prompt is on screen */
+static int  gNameSetupArmed;	/* deferred open, same reason as gModeMenuArmed */
+
 /* The manual join target, TYPED rather than dialled an octet at a time: a DNS name
  * or an IPv4, optionally with ":port" -- which is what makes the field usable for a
  * host on the internet, where the address is a NAME and the port is forwarded.
  *
  * gManualIp is the source of truth and holds exactly what was typed. The menu row
  * renders it and an EDIT MODE feeds it keystrokes: no frontend menu item can take
- * text (jer_frontend.h has no keyboard hook -- the same reason the name menu is a
- * row of per-character adjusters), so the field borrows PsyX's text-input slot the
- * way chat does. */
+ * text (jer_frontend.h has no keyboard hook), so the field borrows PsyX's
+ * text-input slot the way chat does. */
 #define MP_MANUAL_MAX	100		/* what the row can show without spilling */
 static char gManualIp[128] = "127.0.0.1";
 static char gManualUndo[128];		/* what Escape restores */
@@ -163,7 +166,16 @@ static unsigned long gJoinScanStart;	/* when the browse began (0 = not browsing)
 /* ------------------------------------------------------------------ */
 static void LblEnforce(void* ud, char* o, int n) { (void)ud; snprintf(o, n, "Enforce Mods: < %s >", kModCheckNames[gMp.config.modCheck % 3]); }
 static void LblStrict(void* ud, char* o, int n)  { (void)ud; snprintf(o, n, "Strict Version: < %s >", gMp.config.strictVersion ? "On" : "Off"); }
-static void LblSuperTurbo(void* ud, char* o, int n) { (void)ud; snprintf(o, n, "Super Turbo: < %s >", gMp.config.superTurbo ? "On" : "Off"); }
+static void LblSuperTurbo(void* ud, char* o, int n)
+{
+	int mul = MpSuperTurboMul();
+
+	(void)ud;
+	if (mul <= 0)
+		snprintf(o, n, "Super Turbo: < Off >");
+	else
+		snprintf(o, n, "Super Turbo: < %dx >", mul);
+}
 static void LblJoinLeaveSounds(void* ud, char* o, int n) { (void)ud; snprintf(o, n, "Join/leave sounds: < %s >", gMp.config.joinLeaveSounds ? "On" : "Off"); }
 static void LblPort(void* ud, char* o, int n)    { (void)ud; snprintf(o, n, "Port: %d", gMp.config.port); }
 static void LblManualGo(void* ud, char* o, int n) { (void)ud; snprintf(o, n, "Connect to %s", gManualIp); }
@@ -184,10 +196,15 @@ static int AdjEnforce(void* ud, int dir) { (void)ud; gMp.config.modCheck = (gMp.
  * different commit. */
 static int AdjStrict(void* ud, int dir) { (void)ud; gMp.config.strictVersion = (gMp.config.strictVersion + dir + 2) & 1; MpConfigSave(); return 1; }
 
-/* Local giggle, not a host rule. Left/right flips it and writes mp.ini, the
- * same way Strict Version does. The pause Multiplayer page
- * (MpOptToggleSuperTurbo) writes this same field. The ×10 itself is MpOnCarEngine. */
-static int AdjSuperTurbo(void* ud, int dir) { (void)ud; gMp.config.superTurbo = (gMp.config.superTurbo + dir + 2) & 1; MpConfigSave(); return 1; }
+/* Local giggle, not a host rule. Left/right steps the factor and writes
+ * mp.ini. The pause Multiplayer page (MpOptToggleSuperTurbo) writes this
+ * same field. The thrust scale and the anti-wheelie forces are in
+ * MpOnCarEngine / MpOnPhysicsParams / MpOnCarTorque. */
+static int AdjSuperTurbo(void* ud, int dir)
+{
+	(void)ud;
+	return MpStepSuperTurbo(dir);
+}
 
 /* Local, like Super Turbo: the menu sample when a player joins or leaves
  * (MpJoinLeaveNote). The pause Multiplayer page writes the same field. */
@@ -452,7 +469,7 @@ static int ActModeMP(void* ud)
 {
 	(void)ud;
 
-	/* The city's small multiplayer map. Which ARENA (0/1) is chosen on the stock
+	/* The city's small multiplayer map. Which ARENA is chosen on the stock
 	 * per-city level list reached below, whose buttons write gSubGameNumber
 	 * (SetVariable code 8); the host's START turns that into the session arena. */
 	MpSetMapShape(1, 0);
@@ -474,13 +491,19 @@ static int ActModeMP(void* ud)
 
 /* The Vegas map list: an installed map sets the arena (and gSubGameNumber, which
  * the confirm hook reads back) and continues the stock flow to time of day; a
- * missing one says how to get it. */
+ * missing one says how to get it. Labels use the real Driver 2 area names. */
 static void LblVegasMap(void* ud, char* o, int n)
 {
 	int arena = (int)(intptr_t)ud;
+	const char* name = MpArenaTitle(2, arena);
+	char fallback[16];
 
-	snprintf(o, n, "%s%s", MpArenaTitle(2, arena),
-		MpArenaInstalled(2, arena) ? "" : " (not installed)");
+	if (name == NULL)
+	{
+		snprintf(fallback, sizeof(fallback), "mp %d", arena);
+		name = fallback;
+	}
+	snprintf(o, n, "%s%s", name, MpArenaInstalled(2, arena) ? "" : " (not installed)");
 }
 
 static int ActVegasMap(void* ud)
@@ -725,17 +748,54 @@ typedef struct MP_TEXT_FIELD
 	int         name;		/* a player name: printable ASCII and spaces, no leading space */
 } MP_TEXT_FIELD;
 
-/* Most characters a TYPED name takes: the server browser's name column shows 15. */
-#define MP_NAME_EDIT_MAX	15
-
 static MP_TEXT_FIELD gFieldManual  = { gManualIp, sizeof(gManualIp), MP_MANUAL_MAX - 1, M_MANUAL, 0, 1, "manual address" };
 static MP_TEXT_FIELD gFieldHostPw  = { gMp.config.hostPassword, sizeof(gMp.config.hostPassword), MP_PASSWORD_MAX, M_HOST_ACCESS, 1, 0, "host password" };
 static MP_TEXT_FIELD gFieldJoinPw  = { gMp.config.joinPassword, sizeof(gMp.config.joinPassword), MP_PASSWORD_MAX, M_MANUAL, 1, 0, "join password" };
-/* The player name, typed (JMP Options > Name). Edits gMp.config.playerName in
- * place; Escape restores it, Enter / Cross again keeps and saves it. */
-static MP_TEXT_FIELD gFieldName    = { gMp.config.playerName, sizeof(gMp.config.playerName), MP_NAME_EDIT_MAX, M_JMP_OPTIONS, 0, 0, "player name", 1 };
+/* Typed on JMP Options and on the first-run mp.name prompt. menu is set in
+ * MpFieldBeginName so leaving either screen releases the keyboard. Max is
+ * MP_NAME_MAX-1 (31): the protocol limit, not the browser column width. */
+static MP_TEXT_FIELD gFieldName    = { gNameEdit, sizeof(gNameEdit), MP_NAME_MAX - 1, M_NAME, 0, 0, "player name", 1 };
+static void MpFieldBegin(MP_TEXT_FIELD* f);
+
+static void MpFieldBeginName(int menu)
+{
+	gFieldName.menu = menu;
+	MpFieldBegin(&gFieldName);
+}
 static MP_TEXT_FIELD* gField;		/* the field that is typing, NULL when none */
-static void MpNameCommitted(void);
+
+/* Persist the name field and, on the first-run prompt, leave for mp.root.
+ * keepTyped = 1 keeps what was typed (trimmed; empty becomes the default name);
+ * keepTyped = 0 keeps the current/default name already in the buffer (Escape).
+ * Either way the first-run flag is marked done so the prompt does not return. */
+static void MpNameFinish(int keepTyped, int leaveToRoot)
+{
+	int n;
+
+	if (keepTyped)
+	{
+		n = (int)strlen(gNameEdit);
+		while (n > 0 && gNameEdit[n - 1] == ' ')
+			gNameEdit[--n] = '\0';
+
+		if (gNameEdit[0] == '\0')
+			snprintf(gNameEdit, sizeof(gNameEdit), "%s", MpDefaultPlayerName());
+	}
+
+	snprintf(gMp.config.playerName, sizeof(gMp.config.playerName), "%s", gNameEdit);
+	gMp.config.firstNameSet = 1;
+	MpConfigSave();
+
+	if (gMp.running)
+		MpNotify("Name saved - it shows from your next join");
+
+	if (leaveToRoot)
+	{
+		gNameSetupPrompt = 0;
+		gNameSetupArmed = 0;
+		MpMenuOpen(M_ROOT);
+	}
+}
 
 int MpUiManualEditing(void)
 {
@@ -770,11 +830,14 @@ void MpUiManualCommit(void)
 	if (f == NULL)
 		return;
 
+	if (f == &gFieldName)
+	{
+		MpNameFinish(1, gNameSetupPrompt);
+		return;
+	}
+
 	if (f->secret)
 		MpConfigSave();		/* passwords persist ([mp] host_password / join_password) */
-
-	if (f == &gFieldName)
-		MpNameCommitted();	/* trims, never empty, saves [mp] player_name */
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx, "[mp] %s: %s\n", f->what,
@@ -795,12 +858,18 @@ void MpUiManualCancel(void)
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx, "[mp] %s: undone\n", f->what);
+
+	/* First-run prompt: Escape keeps the current/default name, marks setup
+	 * done (so it does not come back every visit), and continues to mp.root. */
+	if (f == &gFieldName && gNameSetupPrompt)
+		MpNameFinish(0, 1);
 }
 
 /* One typed character (or NULL for backspace) from PsyX, while a field is typing.
  * An address takes what an address can hold (letters, digits, . - : _), so it
  * cannot fill with text no resolver would accept; a password takes any printable
- * ASCII but the space. */
+ * ASCII but the space; a name takes printable ASCII including a space, but not
+ * a leading one (up to MP_NAME_MAX-1, the protocol's 31-character limit). */
 void MpUiManualType(const char* text)
 {
 	MP_TEXT_FIELD* f = gField;
@@ -869,6 +938,7 @@ static void MpFieldLabelFwd(int which, char* o, int n)
 
 static void LblHostPassword(void* ud, char* o, int n) { (void)ud; MpFieldLabel(&gFieldHostPw, "Password", "< none >", o, n); }
 static void LblJoinPassword(void* ud, char* o, int n) { (void)ud; MpFieldLabel(&gFieldJoinPw, "Password", "< none >", o, n); }
+static void LblPlayerName(void* ud, char* o, int n)   { (void)ud; MpFieldLabel(&gFieldName, "Name", "", o, n); }
 
 /* Cross on a password row: type, or stop typing. Triangle/Square on it clears it. */
 static int ActPasswordField(void* ud)
@@ -943,79 +1013,23 @@ static int ActLobbyNextPage(void* ud)
 	return 1;
 }
 
-/* name editor: one adjustable slot per character */
+/* Cross on Done (or a second Cross on the field, via commit): keep the name.
+ * The first-run prompt returns to mp.root; Change Name returns to JMP Options. */
 static int ActNameDone(void* ud)
 {
-	int n;
-	(void)ud;
-
-	/* The pad editor holds 10 letters. A longer TYPED name whose first 10 were not
-	 * touched here is kept whole, not cut to 10. */
-	if ((int)strlen(gMp.config.playerName) > 10 &&
-		strncmp(gNameEdit, gMp.config.playerName, 10) == 0)
-	{
-		jer_frontend_open(gMenuIdx[M_JMP_OPTIONS]);
-		return 1;
-	}
-
-	n = (int)strlen(gNameEdit);
-	while (n > 0 && gNameEdit[n - 1] == ' ')
-		gNameEdit[--n] = '\0';
-
-	if (gNameEdit[0] == '\0')
-		snprintf(gNameEdit, sizeof(gNameEdit), "%s", "Player");
-
-	snprintf(gMp.config.playerName, sizeof(gMp.config.playerName), "%s", gNameEdit);
-	gMp.config.firstNameSet = 1;
-	MpConfigSave();
-
-	if (gMpCtx != NULL)
-		gMpCtx->jer_log(gMpCtx, "[mp] player name: %s\n", gMp.config.playerName);
-
-	jer_frontend_open(gMenuIdx[M_JMP_OPTIONS]);
-	return 1;
-}
-
-/* The typed Name row: "Name: <name>", "> Name: <name>_" while typing. */
-static void LblNameField(void* ud, char* o, int n)
-{
-	(void)ud;
-	MpFieldLabel(&gFieldName, "Name", "Player", o, n);
-}
-
-/* Cross: start typing, or keep what was typed (the second press is how a pad
- * player leaves the field). */
-static int ActNameField(void* ud)
-{
+	int first = gNameSetupPrompt;
 	(void)ud;
 
 	if (gField == &gFieldName)
 		MpUiManualCommit();
-	else
-		MpFieldBegin(&gFieldName);
+	else if (!gMp.config.firstNameSet)
+		MpNameFinish(1, 0);
 
+	if (first)
+		return 1;	/* MpNameFinish already opened mp.root */
+
+	jer_frontend_open(gMenuIdx[M_JMP_OPTIONS]);
 	return 1;
-}
-
-/* A typed name was kept: no trailing spaces, never empty, saved. The pad editor
- * re-reads it the next time it opens. A running session keeps the name it joined
- * with; the new one goes out on the next join. */
-static void MpNameCommitted(void)
-{
-	int n = (int)strlen(gMp.config.playerName);
-
-	while (n > 0 && gMp.config.playerName[n - 1] == ' ')
-		gMp.config.playerName[--n] = '\0';
-
-	if (gMp.config.playerName[0] == '\0')
-		snprintf(gMp.config.playerName, sizeof(gMp.config.playerName), "%s", "Player");
-
-	gMp.config.firstNameSet = 1;
-	gNameInit = 0;
-	MpConfigSave();
-
-	if (gMp.running)
-		MpNotify("Name saved - it shows from your next join");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1179,6 +1193,17 @@ static const JER_FE_ITEM kHostAccessItems[] =
 static const JER_FE_MENU kHostAccessMenu = { "mp.host.access", kHostAccessItems,
 	(int)(sizeof(kHostAccessItems) / sizeof(kHostAccessItems[0])), NULL, NULL, "ACCESS" };
 
+static const JER_FE_ITEM kVegasMapItems[] =
+{
+	{ NULL, LblVegasMap, (void*)(intptr_t)0, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)1, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)2, ActVegasMap, NULL, -1, 0 },
+	{ NULL, LblVegasMap, (void*)(intptr_t)3, ActVegasMap, NULL, -1, 0 },
+	{ "Back",            NULL, NULL, NULL, NULL, -1, 1 },
+};
+static const JER_FE_MENU kVegasMapMenu = { "mp.vegasmaps", kVegasMapItems,
+	(int)(sizeof(kVegasMapItems) / sizeof(kVegasMapItems[0])), NULL, NULL, "LAS VEGAS" };
+
 /* GAME MODE LIST: the host's first screen after Host Game, a stock-style list of
  * every selectable mode with Take a Ride on top (then the table's order, mp_mode.c).
  * Picking one sets the session's mode and opens mp.host for the rest of the rules. */
@@ -1238,17 +1263,6 @@ static const JER_FE_ITEM kHostSetItems[] =
 };
 static const JER_FE_MENU kHostSetMenu = { "mp.mode", kHostSetItems, 3, NULL, NULL };
 
-static const JER_FE_ITEM kVegasMapItems[] =
-{
-	{ NULL, LblVegasMap, (void*)(intptr_t)0, ActVegasMap, NULL, -1, 0 },
-	{ NULL, LblVegasMap, (void*)(intptr_t)1, ActVegasMap, NULL, -1, 0 },
-	{ NULL, LblVegasMap, (void*)(intptr_t)2, ActVegasMap, NULL, -1, 0 },
-	{ NULL, LblVegasMap, (void*)(intptr_t)3, ActVegasMap, NULL, -1, 0 },
-	{ "Back",            NULL, NULL, NULL, NULL, -1, 1 },
-};
-static const JER_FE_MENU kVegasMapMenu = { "mp.vegasmaps", kVegasMapItems,
-	(int)(sizeof(kVegasMapItems) / sizeof(kVegasMapItems[0])), NULL, NULL, "LAS VEGAS" };
-
 /* Frontend character picker. Like the carhacks car roster, it is a live cycle
  * row: left/right changes the stored choice, the label is rebuilt on every
  * layout, and the actual model import happens when a level can hold it (or
@@ -1288,13 +1302,21 @@ static int AdjPreferredCharacter(void* ud, int dir)
 	return 1;
 }
 
-static void LblNameField(void* ud, char* o, int n);
-static int  ActNameField(void* ud);
+static int ActNameField(void* ud)
+{
+	(void)ud;
+
+	if (gField == &gFieldName)
+		MpUiManualCommit();
+	else
+		MpFieldBeginName(M_JMP_OPTIONS);
+
+	return 1;
+}
+
 static JER_FE_ITEM kJmpOptionsItems[] ={
 	/* Name: Cross types it (keyboard), Enter/Cross keeps it, Escape undoes */
-	{ NULL, LblNameField, NULL, ActNameField, NULL, -1, 0 },
-	/* the pad-only editor: one row per letter, Left/Right cycles it */
-	{ "Change Name (pad)", NULL, NULL, NULL,  NULL,       -1, 0 },
+	{ NULL, LblPlayerName, NULL, ActNameField, NULL, -1, 0 },
 	{ NULL, LblPreferredCharacter, NULL, NULL, AdjPreferredCharacter, -1, 0 },
 	{ NULL, LblEnforce, NULL, NULL, AdjEnforce, -1,       0 },
 	{ NULL, LblStrict,  NULL, NULL, AdjStrict,  -1,       0 },
@@ -1303,7 +1325,7 @@ static JER_FE_ITEM kJmpOptionsItems[] ={
 	{ NULL, LblPort,    NULL, NULL, AdjPort,    -1,       0 },
 	{ "Back",           NULL, NULL, NULL,       NULL,      -1,     1 },
 };
-static const JER_FE_MENU kJmpOptionsMenu = { "mp.jmpoptions", kJmpOptionsItems, 9, NULL, NULL };
+static const JER_FE_MENU kJmpOptionsMenu = { "mp.jmpoptions", kJmpOptionsItems, 8, NULL, NULL };
 
 /* Resolve every mp menu by id and point the submenu rows at what they got. The
  * item arrays are written with -1 and wired HERE, because the registered index
@@ -1327,7 +1349,6 @@ static void MpResolveMenus(void)
 	kRootItems[2].submenu = gMenuIdx[M_JMP_OPTIONS];
 	kLanItems[0].submenu = gMenuIdx[M_GAMEMODE];	/* Host Game: pick the mode first */
 	kLanItems[1].submenu = gMenuIdx[M_JOIN];
-	kJmpOptionsItems[1].submenu = gMenuIdx[M_NAME];	/* row 0 is the typed Name field */
 	kHostItems[1].submenu = gMenuIdx[M_HOST_ROUNDS];
 	kHostItems[2].submenu = gMenuIdx[M_HOST_RULES];
 	kHostItems[3].submenu = gMenuIdx[M_HOST_ACCESS];
@@ -1353,22 +1374,18 @@ static int gLobbyJoinState = -1;	/* join state the lobby was last built with */
 static char gLobbyLabel[MP_MAX_PLAYERS][40];
 static char gLobbyStatus[64];		/* "Connecting to <addr>..." / "(could not connect)" */
 
-static JER_FE_ITEM gNameItems[JER_FE_MAX_ITEMS];
+static JER_FE_ITEM gNameItems[4];
 static JER_FE_MENU gNameMenu = { "mp.name", gNameItems, 0, NULL, NULL };
 
 /* manual LAN address: the field, Connect, Back -- exactly the three ManualOnEnter
  * builds, so the count here is the count there */
 static JER_FE_ITEM gManualItems[4];
 static JER_FE_MENU gManualMenu = { "mp.manual", gManualItems, 0, NULL, NULL };
-static char gNameSlotLabel[10][24];
-static const char kAlpha[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
 
 static void JoinOnEnter(void* ud);
 static void LobbyOnEnter(void* ud);
 static void NameOnEnter(void* ud);
 static void ManualOnEnter(void* ud);
-static int  AdjNameChar(void* ud, int dir);
-static void LblNameSlot(void* ud, char* o, int n);
 
 static void JoinOnEnter(void* ud)
 {
@@ -1581,45 +1598,25 @@ static void LobbyOnEnter(void* ud)
 	gLobbyBuiltCount = gMp.playerCount;	/* rebuild only when this changes */
 }
 
+/* The name, Done, Back. Built on entry so the label picks up the current name.
+ * The field is TYPED (the same widget as the manual address): it takes the
+ * keyboard on entry, Enter or Done keeps it, Escape undoes. */
 static void NameOnEnter(void* ud)
 {
-	int i, k = 0;
+	int k = 0;
 	(void)ud;
 
-	/* Every entry starts from the SAVED name: an edit left with Back is dropped,
-	 * and a name changed elsewhere (the typed row, mp.ini) shows up here. */
-	gNameInit = 0;
+	if (gField != &gFieldName)
+		snprintf(gNameEdit, sizeof(gNameEdit), "%s", gMp.config.playerName);
 
-	if (!gNameInit)
-	{
-		int n = (int)strlen(gMp.config.playerName);
-		int j;
-
-		memset(gNameEdit, ' ', 10);
-		gNameEdit[10] = '\0';
-
-		for (j = 0; j < 10 && j < n; j++)
-			gNameEdit[j] = gMp.config.playerName[j];
-
-		gNameInit = 1;
-	}
-
-	for (i = 0; i < 10 && k < JER_FE_MAX_ITEMS - 2; i++)
-	{
-		snprintf(gNameSlotLabel[k], sizeof(gNameSlotLabel[k]), "%d: < %c >", i + 1, gNameEdit[i]);
-
-		/* get_label, not a fixed label: Left/Right changes gNameEdit, and only a
-		 * get_label row is re-read every frame. With a fixed label the letter
-		 * changed but the row never showed it -- the "name input does nothing". */
-		gNameItems[k].label = gNameSlotLabel[k];
-		gNameItems[k].get_label = LblNameSlot;
-		gNameItems[k].userdata = (void*)(intptr_t)i;
-		gNameItems[k].on_activate = NULL;
-		gNameItems[k].on_adjust = AdjNameChar;
-		gNameItems[k].submenu = -1;
-		gNameItems[k].is_back = 0;
-		k++;
-	}
+	gNameItems[k].label = NULL;
+	gNameItems[k].get_label = LblPlayerName;
+	gNameItems[k].userdata = (void*)&gFieldName;
+	gNameItems[k].on_activate = ActPasswordField;
+	gNameItems[k].on_adjust = NULL;
+	gNameItems[k].submenu = -1;
+	gNameItems[k].is_back = 0;
+	k++;
 
 	gNameItems[k].label = "Done";
 	gNameItems[k].get_label = NULL;
@@ -1640,39 +1637,9 @@ static void NameOnEnter(void* ud)
 	k++;
 
 	gNameMenu.item_count = k;
-}
 
-static int AdjNameChar(void* ud, int dir)
-{
-	int idx = (int)(intptr_t)ud;
-	const char* p;
-	int n = (int)strlen(kAlpha);
-	int i;
-
-	if (idx < 0 || idx > 9)
-		return 1;
-
-	i = 0;
-	p = strchr(kAlpha, gNameEdit[idx]);
-	if (p != NULL)
-		i = (int)(p - kAlpha);
-
-	i = (i + dir + n) % n;
-	gNameEdit[idx] = kAlpha[i];
-	return 1;
-}
-
-/* One letter row of the pad editor, read live from the edit buffer. */
-static void LblNameSlot(void* ud, char* o, int n)
-{
-	int idx = (int)(intptr_t)ud;
-
-	if (idx < 0 || idx > 9)
-	{
-		snprintf(o, n, "?");
-		return;
-	}
-	snprintf(o, n, "%d: < %c >", idx + 1, gNameEdit[idx] ? gNameEdit[idx] : ' ');
+	if (gField != &gFieldName)
+		MpFieldBeginName(M_NAME);
 }
 
 /* wire the dynamic on_enter callbacks (the menus are non-const statics) */
@@ -1747,15 +1714,17 @@ static void ManualOnEnter(void* ud)
  * headings are a header, not another row. */
 #define TABLE_SCALE		100	/* the console's size, in the frontend's face */
 #define TABLE_COL_NAME		0
-#define TABLE_COL_PLAYERS	261
-#define TABLE_COL_MODE		333
-#define TABLE_COL_CITY		473
-#define TABLE_COL_PING		567
-#define TABLE_NAME_CHARS	20	/* what the NAME column holds before it is cut: the 4-letter
-				 * server kind (DEDI / LSTN), a lock slot, then the name */
+#define TABLE_COL_PLAYERS	293	/* was 261: the name column used to hold 15 characters
+				 * after the DEDI/LSTN tag, which printed
+				 * "JERICHO Official" as "JERICHO Officia" */
+#define TABLE_COL_MODE		365
+#define TABLE_COL_CITY		505
+#define TABLE_COL_PING		599
 #define TABLE_TAG_CHARS		5	/* "DEDI" + the lock slot */
-#define TABLE_CHAR_W		13	/* one character of the column, in the column's own units */
-#define TABLE_ROW_W		600	/* the menu's row width; the columns above fit it */
+#define TABLE_CHAR_W		13	/* one character of the tag slot, in the column's own units */
+#define TABLE_NAME_X		(TABLE_COL_NAME + TABLE_TAG_CHARS * TABLE_CHAR_W)
+#define TABLE_NAME_MAX_PX	(TABLE_COL_PLAYERS - TABLE_NAME_X - 4)
+#define TABLE_ROW_W		640	/* the menu's row width; the columns above fit it */
 #define TABLE_ROW_TOP		210	/* where the ROSTER starts. The stock 190 sits barely 24
 					 * units under the screen title, which left nowhere for
 					 * a heading line: it landed ON the title */
@@ -2033,7 +2002,7 @@ static int TableRowSource(int online, int index, TABLE_ROW* out)
 		if (s == NULL)
 			return 0;
 
-		snprintf(out->name, sizeof(out->name), "%.*s", TABLE_NAME_CHARS - TABLE_TAG_CHARS, s->name);
+		snprintf(out->name, sizeof(out->name), "%s", s->name);
 		out->live = 0;
 		out->players = s->players;
 		out->maxPlayers = s->maxPlayers;
@@ -2054,7 +2023,7 @@ static int TableRowSource(int online, int index, TABLE_ROW* out)
 		 * know and an online row has no equivalent of (that list is live by
 		 * definition). It takes the PING cell, which a beacon has no measurement
 		 * for anyway, so the NAME cell is free for the server kind. */
-		snprintf(out->name, sizeof(out->name), "%.*s", TABLE_NAME_CHARS - TABLE_TAG_CHARS, s->hostName);
+		snprintf(out->name, sizeof(out->name), "%s", s->hostName);
 		out->live = s->inProgress ? 1 : 0;
 		out->players = s->players;
 		out->maxPlayers = s->maxPlayers;
@@ -2064,6 +2033,40 @@ static int TableRowSource(int online, int index, TABLE_ROW* out)
 		out->pingMs = 0;			/* no measurement for a beacon row */
 		return 1;
 	}
+}
+
+
+/* Fit a server name into the NAME column. The old cut was a fixed
+ * TABLE_NAME_CHARS - TABLE_TAG_CHARS (15) characters; a 16-character
+ * name such as "JERICHO Official" became "JERICHO Officia". Names that
+ * still cannot fit the (now wider) column are ellipsised to the pixel
+ * width of the frontend face, so they do not run into PLAYERS. */
+static void TableFitName(char* dst, int dstsz, const char* src, int max_px)
+{
+	char full[MP_NAME_MAX + 8];
+	int n;
+
+	if (src == NULL)
+		src = "";
+
+	snprintf(full, sizeof(full), "%s", src);
+	if (jer_text_width(JER_TEXT_FE, TABLE_SCALE, full) <= max_px)
+	{
+		snprintf(dst, dstsz, "%s", full);
+		return;
+	}
+
+	n = (int)strlen(full);
+	while (n > 0)
+	{
+		n--;
+		snprintf(dst, dstsz, "%.*s...", n, full);
+		if (jer_text_width(JER_TEXT_FE, TABLE_SCALE, dst) <= max_px)
+			return;
+	}
+
+	if (dstsz > 0)
+		dst[0] = '\0';
 }
 
 /* The table. Called from the frontend draw hook (after the engine has drawn the
@@ -2187,7 +2190,12 @@ static void TableDraw(int online)
 		if (MP_ADV_PASSWORD_OF(r.rules))
 			jer_text_draw_at(JER_TEXT_FE, TABLE_SCALE, x + TABLE_COL_NAME + 4 * TABLE_CHAR_W, y, "*", 255, 190, 90);
 
-		jer_text_draw_at(JER_TEXT_FE, TABLE_SCALE, x + TABLE_COL_NAME + TABLE_TAG_CHARS * TABLE_CHAR_W, y, r.name, cr, cg, cb);
+		{
+			char shown[MP_NAME_MAX + 8];
+
+			TableFitName(shown, (int)sizeof(shown), r.name, TABLE_NAME_MAX_PX);
+			jer_text_draw_at(JER_TEXT_FE, TABLE_SCALE, x + TABLE_NAME_X, y, shown, cr, cg, cb);
+		}
 
 		snprintf(cell, sizeof(cell), "%d/%d", r.players, r.maxPlayers);
 		jer_text_draw_at(JER_TEXT_FE, TABLE_SCALE, x + TABLE_COL_PLAYERS, y, cell, cr, cg, cb);
@@ -2401,6 +2409,45 @@ void MpUiTick(void)
 	 * here is also the self-healing half of the grab. */
 	if (gField != NULL && !MpMenuIs(gField->menu))
 		MpUiManualCommit();
+
+	/* First visit to the multiplayer root: open the name prompt. Deferred and
+	 * retried like gModeMenuArmed, because opening from inside a screen switch
+	 * does not take. Skipped when a test lever is driving the menus, and when
+	 * MpConfigLoad already treated the install as named. */
+	if (!gMp.config.firstNameSet && gInFrontend && gMenusResolved && gMenuIdx[M_NAME] >= 0)
+	{
+		const char* testOnline = getenv("MP_TEST_ONLINE");
+		const char* testMenu = getenv("MP_TEST_OPENMENU");
+		const char* testAddr = getenv("MP_TEST_MANUALADDR");
+		int testDrive = (testOnline != NULL && testOnline[0] != '\0' && testOnline[0] != '0')
+			|| (testMenu != NULL && testMenu[0] != '\0')
+			|| (testAddr != NULL && testAddr[0] != '\0');
+
+		if (!testDrive)
+		{
+			if (MpMenuIs(M_NAME))
+			{
+				gNameSetupArmed = 0;
+				gNameSetupPrompt = 1;
+			}
+			else if (MpMenuIs(M_ROOT) && gNameSetupArmed == 0)
+				gNameSetupArmed = 8;
+
+			if (gNameSetupArmed > 0)
+			{
+				gNameSetupArmed--;
+				if (!MpMenuIs(M_NAME))
+				{
+					gNameSetupPrompt = 1;
+					MpMenuOpen(M_NAME);
+					if (gNameSetupArmed == 0 && !MpMenuIs(M_NAME) && gMpCtx != NULL)
+						gMpCtx->jer_log(gMpCtx,
+							"[mp] the first-run name prompt did not open (idx %d, on screen %d)\n",
+							gMenuIdx[M_NAME], jer_frontend_current_menu());
+				}
+			}
+		}
+	}
 
 	/* TEST LEVER (MP_TEST_MANUALADDR=<host>[:port]): the address field needs a
 	 * KEYBOARD, which the harness does not have, so this fills the field and

@@ -139,6 +139,14 @@ def main():
         check("no JPVR -> None", m.parse_hello_version(hello) is None)
         check("JPID+JPVR stay under one manifest row (old servers)",
               len(m.build_hello("x", player_id=bytes(16), version="9" * 40)) - m.HELLO.size < m.MODI.size)
+        no_jpar = m.build_hello("Old", mods=[("mp", "1")], player_id=bytes(16), version="0.14.0")
+        with_jpar = m.build_hello("New", mods=[("mp", "1")], player_id=bytes(16), version="0.14.1",
+                                  password="secret", arenas=m.HELLO_ARENA_VEGAS23)
+        check("no JPAR block -> arena bits 0", m.parse_hello_arenas(no_jpar) == 0, m.parse_hello_arenas(no_jpar))
+        check("JPAR after JPID/JPVR/JPPW -> Vegas 2/3 bit",
+              m.parse_hello_arenas(with_jpar) == m.HELLO_ARENA_VEGAS23, m.parse_hello_arenas(with_jpar))
+        check("JPAR is not read as a mod row", len(d.parse_manifest(with_jpar)) == 1)
+        check("password still parses when JPAR follows", m.parse_hello_password(with_jpar) == "secret")
         check("mods digest ignores order and disabled rows",
               m.mods_digest([("a", "1", 1), ("b", "2", 1), ("c", "3", 0)])
               == m.mods_digest([("b", "2", 1), ("a", "1", 1)]))
@@ -336,7 +344,7 @@ def main():
         check("announce: ...a later real leave is announced again",
               any("Ann left" in t for _, t in vs.sent), vs.sent)
 
-        # -- !vote city <city> [mp 0|1]: one of the city's two multiplayer maps
+        # -- !vote <city> [mp 0|1]: one of the city's two multiplayer maps
         ms = build(tmp, city=0, arena=0, vote_duration=30, vote_cooldown=60)
         mv = dict(ms.plugins.plugins)["vote"]
         mclock = [900.0]
@@ -354,29 +362,29 @@ def main():
         out = say(ms, ma, "!vote city")
         check("vote: !vote city needs a city", "usage" in out[-1][1], out)
         out = say(ms, ma, "!vote city chicago mp")
-        check("vote: bare mp means the current map", "already on CHICAGO mp 0" in out[-1][1], out)
+        check("vote: bare mp means the current map", "already on CHICAGO River North" in out[-1][1], out)
         out = say(ms, ma, "!vote city havana 1")
         check("vote: mp must be named", "unknown option" in out[-1][1], out)
         out = say(ms, ma, "!help vote")
         help_text = " ".join(t for _, t in out)
         check("vote: the help names both forms",
-              "!vote city <city> [mp [0|1]]" in help_text and "!vote mp [0|1]" in help_text, help_text)
+              "!vote <city> [mp [0-3]]" in help_text and "!vote mp [0-3]" in help_text, help_text)
         out = say(ms, ma, "!vote havana mp 1")
         check("vote: city + mp starts the vote",
-              any("started a vote to switch to HAVANA mp 1" in t for _, t in out)
-              and any("type !vote city havana mp 1 to agree" in t for _, t in out), out)
+              any("started a vote to switch to HAVANA Old Havana" in t for _, t in out)
+              and any("type !vote havana mp 1 to agree" in t for _, t in out), out)
         out = say(ms, ma, "!vote rio mp 1")
-        check("vote: a different city waits", "vote for HAVANA mp 1 is running" in out[-1][1], out)
+        check("vote: a different city waits", "vote for HAVANA Old Havana is running" in out[-1][1], out)
         out = say(ms, ma, "!vote havana mp 0")
-        check("vote: a different mp waits", "vote for HAVANA mp 1 is running" in out[-1][1], out)
+        check("vote: a different mp waits", "vote for HAVANA Old Havana is running" in out[-1][1], out)
         out = say(ms, mb, "!vote mp 1")
         check("vote: an mp-only line for another city waits",
-              "vote for HAVANA mp 1 is running" in out[-1][1], out)
+              "vote for HAVANA Old Havana is running" in out[-1][1], out)
         out = say(ms, ma, "!vote havana mp 1")
         check("vote: the same player cannot vote twice", "already voted" in out[-1][1], out)
         out = say(ms, mb, "!vote city havana mp 1")
         check("vote: a majority passes the map too",
-              any("Vote passed: switching to HAVANA mp 1" in t for _, t in out), out)
+              any("Vote passed: switching to HAVANA Old Havana" in t for _, t in out), out)
         check("vote: the city and arena are now the session map",
               ms.city == 1 and ms.arena == 1, (ms.city, ms.arena))
         with open(ms.config_path) as f:
@@ -394,10 +402,10 @@ def main():
         mclock[0] += 61
         out = say(ms, ma, "!vote mp 0")
         check("vote: an mp-only vote names the current city",
-              any("started a vote to switch to HAVANA mp 0" in t for _, t in out), out)
+              any("started a vote to switch to HAVANA Plaza de Revolucion" in t for _, t in out), out)
         out = say(ms, mb, "!vote mp 0")
         check("vote: an mp-only vote passes on a majority",
-              any("Vote passed: switching to HAVANA mp 0" in t for _, t in out), out)
+              any("Vote passed: switching to HAVANA Plaza de Revolucion" in t for _, t in out), out)
         check("vote: only the arena changed", ms.city == 1 and ms.arena == 0, (ms.city, ms.arena))
         with open(ms.config_path) as f:
             saved = json.load(f)
@@ -407,7 +415,7 @@ def main():
         mclock[0] += 61
         out = say(ms, ma, "!vote city havana mp 0")
         check("vote: the current map is refused",
-              "already on HAVANA mp 0" in out[-1][1], out)
+              "already on HAVANA Plaza de Revolucion" in out[-1][1], out)
 
         # -- explicit list
         server2 = build(tmp, plugins=["commands", "off"])
@@ -552,10 +560,10 @@ def main():
         out = say(asrv, adm, "/map vegas mp 1")
         check("admin map: switches immediately without vote",
               asrv.city == 2 and asrv.map_shape == 1 and asrv.arena == 1
-              and any("Map changed to VEGAS mp 1 by admin Boss" in t for _, t in out), (asrv.city, asrv.arena, out))
+              and any("Map changed to VEGAS The Lakes by admin Boss" in t for _, t in out), (asrv.city, asrv.arena, out))
         res = con_run(asrv, "map chicago mp 0")
         check("console map: switches immediately",
-              "switched to CHICAGO mp 0" in res and asrv.city == 0 and asrv.arena == 0, (res, asrv.city, asrv.arena))
+              "switched to CHICAGO River North" in res and asrv.city == 0 and asrv.arena == 0, (res, asrv.city, asrv.arena))
 
         # !endround and !restart (on active timed mode)
         with asrv.lock:

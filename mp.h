@@ -7,7 +7,7 @@
  *   - MP_CONFIG : the per-instance settings persisted in
  *                 JERICHO/CONFIG/mp.ini (port, player name, host name,
  *                 beacon interval, the host's lobby mod-check mode, and the
- *                 local Super Turbo toggle).
+ *                 local Super Turbo factor).
  *   - MP_PLAYER : one tracked network participant (self or a peer), with
  *                 the CAR_DATA slot it drives -- this is how we tell our
  *                 players apart from genuine AI/NPC traffic.
@@ -53,7 +53,9 @@ typedef struct MP_CONFIG
 	/* JMP Options and the pause Multiplayer page, this machine only. Not a
 	 * session rule: it does not ride MP_RULES_* / MP_WELCOME and it is not
 	 * applied to anyone else's car.
-	 * 1 = multiply the local player's engine thrust by 10 (JER_EVENT_CAR_ENGINE). */
+	 * 0 = off, 2..MP_SUPER_TURBO_MAX = thrust multiplier for the local
+	 * player's engine (JER_EVENT_CAR_ENGINE). Legacy 1 ("on") is treated as
+	 * MP_SUPER_TURBO_MAX. */
 	int  superTurbo;
 
 	/* JMP Options and the pause Multiplayer page, this machine only (0.23.3).
@@ -280,6 +282,9 @@ extern JERICHO_CONTEXT* gMpCtx;
 /* ------------------------------------------------------------------ */
 void MpConfigLoad(void);
 void MpConfigSave(void);
+#define MP_SUPER_TURBO_MAX	10
+int MpSuperTurboMul(void);		/* 0 = off, else the thrust multiplier */
+int MpStepSuperTurbo(int dir);	/* left/right steps and clamps; dir 0 (Cross) steps up and wraps */
 /* A non-empty default name for a first run (empty string == not set). */
 const char* MpDefaultPlayerName(void);
 
@@ -695,15 +700,6 @@ int MpOnSessSpawnSlot(void* userdata, void* args);
 /* mp 0.25: once a frame in a session; a new level gets the last picked car back. */
 void MpCarMemoryTick(void);
 void MpCarMemoryLevelStart(void);	/* MpOnGameStart: re-arm the restore */
-
-/* mp 0.25 EXTRA ARENAS (Vegas MP 2 and 3, built by tools/make_vegas_arenas.py from
- * the player's own MISSIONS.BLK). An arena past 1 exists only as loose mission
- * files, so it is offered, voted and launched only when they are there. */
-int  MpArenaCount(int city);			/* how many arenas the city can have (2, Vegas 4) */
-int  MpArenaInstalled(int city, int arena);	/* this machine has the files (arena 0/1: always) */
-int  MpArenaLocalBits(void);			/* MP_HELLO_ARENA_* for our HELLO */
-int  MpArenaEveryoneHas(int city, int arena);	/* host: this machine and every player */
-const char* MpArenaTitle(int city, int arena);	/* "MP 2 (cut map)" etc., for menus */
 /* Outside Take a Ride a pause pick is saved, not applied (mp_cars.c). */
 void MpCarPickerSetRole(int slot);	/* the role the pause picker chooses for; -1 = current */
 int  MpCarPickerRole(void);		/* that role's slot, or -1 in a mode without roles */
@@ -821,6 +817,11 @@ void MpCameraPose(int* x, int* y, int* z, int* yaw);	/* camera position + yaw */
 int  MpGetGameLevel(void);		/* the frontend's current city (GameLevel) */
 void MpSetSubGame(int n);		/* the multiplayer sub-level (gSubGameNumber) */
 void MpSetMapShape(int mpLevel, int arena);	/* the session's map: 0 = the full city, 1 = the multiplayer map */
+int  MpArenaCount(int city);			/* how many arenas the city can have (2, Vegas 4) */
+int  MpArenaInstalled(int city, int arena);	/* this machine has the files (arena 0/1: always) */
+int  MpArenaLocalBits(void);			/* MP_HELLO_ARENA_* for our HELLO */
+int  MpArenaEveryoneHas(int city, int arena);	/* this machine and every player's hello bits */
+const char* MpArenaTitle(int city, int arena);	/* Driver 2 area name, or NULL when none */
 
 /* The host's session rules, MP_RULES_PACK'd, as they should be published right
  * now. mp_net.c's beacon is the third carrier of this byte (see mp_proto.h). */
@@ -876,6 +877,8 @@ int MpOnDeathHeld(void* userdata, void* args);	/* JER_EVENT_GET_DEATH_HELD (mp_s
 int MpOnGameQuit(void* userdata, void* args);
 int MpOnCarDrawColor(void* userdata, void* args);
 int MpOnCarEngine(void* userdata, void* args);
+int MpOnPhysicsParams(void* userdata, void* args);	/* Super Turbo downforce */
+int MpOnCarTorque(void* userdata, void* args);		/* Super Turbo pitch damper */
 int MpOnPedDraw(void* userdata, void* args);
 int MpOnNetInput(void* userdata, void* args);
 int MpOnPedInput(void* userdata, void* args);

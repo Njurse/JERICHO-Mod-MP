@@ -34,7 +34,7 @@
   "plugins_disabled": [],
   "plugins_dir": "plugins",
   "admins": [],
-  "admin_password": "change-me",
+  "admin_password": "",
   "log_level": "info",
   "log_file": "",
   "master": "http://jerichomp.animetiddi.es:8100",

@@ -650,15 +650,24 @@ int MpArenaEveryoneHas(int city, int arena)
 	return 1;
 }
 
+/* The name the frontend already printed for this city's multiplayer map.
+ * Arenas 0 and 1 are the stock per-city list (FEscreens.inc screens 35-38,
+ * the buttons Host Game still shows). Vegas 2 and 3 are the cut Ghost Town
+ * / North Vegas regions only the 2-player Checkpoint races reached
+ * (FEmain.c gameAreas[56-62] + EN_MISSION.LTXT; make_vegas_arenas.py).
+ * NULL means no name -- the caller should print "mp N". */
 const char* MpArenaTitle(int city, int arena)
 {
-	static const char* const kBase[4] = { "MP 0", "MP 1", "MP 2", "MP 3" };
-	static const char* const kVegas[4] = { "Downtown", "The Lakes", "Ghost Town", "North Vegas" };
+	static const char* const names[4][4] = {
+		{ "River North", "Cabrini Green", NULL, NULL },
+		{ "Plaza de Revolucion", "Old Havana", NULL, NULL },
+		{ "Downtown", "The Lakes", "Ghost Town", "North Vegas" },
+		{ "Centro", "Flamengo", NULL, NULL },
+	};
 
-	if (arena < 0 || arena >= 4)
-		return "MP ?";
-
-	return (city == MP_ARENA_CITY_VEGAS) ? kVegas[arena] : kBase[arena];
+	if (city < 0 || city >= 4 || arena < 0 || arena >= 4)
+		return NULL;
+	return names[city][arena];
 }
 
 /* JOIN / LEAVE SOUNDS (0.23.3). The frontend's own menu samples, which mp asks

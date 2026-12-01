@@ -116,7 +116,7 @@ existing file). Updates and `git pull` therefore leave your settings alone.
   "port": 1318,
   "name": "Dedicated",
   "city": 0,
-  "arena": 0,               // which of the city's two multiplayer maps (0/1;
+  "arena": 0,               // which of the city's multiplayer maps (0/1; Vegas also 2/3;
                             // the game's -mp 0 / -mp 1). The server hosts the
                             // multiplayer map, never the full single-player city
   "password": "",           // players must enter this to join ("" = open). In the
@@ -197,7 +197,7 @@ announced in chat (`"announce_joins": false` turns that off). Saving rewrites
 
 ### Voting for a city and its multiplayer map
 
-`!vote city <city>` starts a vote for the full single-player city map. Add `mp` to
+`!vote <city>` starts a vote for the full single-player city map. Add `mp` to
 target that city's multiplayer map; the optional `0` or `1` selects an explicit
 arena: `!vote city <city> mp`, `!vote city <city> mp 0`, or
 `!vote city <city> mp 1`. Use `!vote mp [0-3]` to change only the multiplayer
@@ -246,7 +246,7 @@ is added to it (both default in code). A vote resets the round count. The
 listen host's mp.ini `rounds_per_map` follows the same default order.
 
 Session settings in `dediserver.json`: `"city"` (`0`-`3`) and `"arena"` (`0`/`1`,
-the city's two multiplayer maps), `"map_mode"` (`"city"` or `"mp"`), `"time_of_day"` (`dawn`, `day`, `dusk`, `night`)
+the city's multiplayer maps; Vegas also 2/3), `"map_mode"` (`"city"` or `"mp"`), `"time_of_day"` (`dawn`, `day`, `dusk`, `night`)
 and `"weather"` (`clear`, `rain`, `wet`), or `--city` / `--arena` /
 `--time-of-day` / `--weather`. Players read them (and the cops rules) as they load a
 level, so a change reaches a player the next time they join or load.

@@ -5,6 +5,7 @@
  * Shared session state and helpers are declared in mp_session_int.h.
  */
 #include "mp_session_int.h"
+#include "overlay.h"	/* DamageBar: the stock top-right target-damage bar */
 
 /* ---- THE MARKED PLAYER (MP_TAG_MARK, mp_mark.c): Fox N Hounds, Car Bomb Tag ----
  *
@@ -92,6 +93,8 @@ static int gMpMarkMusicOn;
 
 static int gMpMarkShownCount = -1;	/* the countdown notice last shown: 4 = GET READY, 3..1 */
 
+static int gMpIntermissionShown = -1;	/* ENDED: last 'Next round in N' shown, or -1 */
+
 static int gMpMarkTickFrame = -1;	/* last bomb-tick frame, or -1 */
 
 static int gMpHudR = 128, gMpHudG = 128, gMpHudB = 64;	/* eased panel colour */
@@ -119,7 +122,7 @@ static struct
 	int ms[MP_MAX_PLAYERS];		/* -1 = not in the round */
 	int shared;			/* the round clock (bomb, CnR) */
 	char titleText[48];
-	char sub[24];			/* one line under the clock: the CnR damage meter */
+	char sub[24];			/* one line under the clock (unused for CnR damage) */
 } gMpFoxHud;
 
 static int gMpFoxFade[MP_MAX_PLAYERS];	/* 0 = grey (frozen) .. MP_FOX_FADE_FRAMES = cyan */
@@ -512,6 +515,7 @@ void MpMarkPresentClear(void)
 	gMpMarkShownSeq = -1;
 	gMpMarkShownPhase = -1;
 	gMpMarkShownCount = -1;
+	gMpIntermissionShown = -1;
 	gMpClusterState = 0;
 	gMpClusterTries = 0;
 	gMpChaseFromSet = 0;
@@ -520,6 +524,8 @@ void MpMarkPresentClear(void)
 	gMpFoxLine1[0] = '\0';
 	gMpFoxLine2[0] = '\0';
 	gMpFoxHud.on = 0;
+	if (DamageBar.active)
+		DamageBar.active = 0;
 	memset(gMpFoxFade, 0, sizeof(gMpFoxFade));
 	gMpRoundRepairPending = 0;
 	gMpHudR = 128;
@@ -759,6 +765,28 @@ static void MpMarkNotices(int me, int since)
 		if (line[0] != '\0')
 			jer_notify(line, go ? 4 : 3, 3);	/* 4: over the last digit still showing */
 	}
+
+	/* ENDED: a centred mission-style notice (jer_notify -> SetPlayerMessage /
+	 * DrawMessage, the same path as GET READY and the end line). N is the
+	 * intermission left in seconds, run on from the last snapshot
+	 * (countdownDs in ENDED). Priority 3 so the end line (4, 5 s) is not
+	 * replaced; once that drops, this is retried until it shows. */
+	if (phase == MP_MARK_PHASE_ENDED)
+	{
+		int left = MpMarkIntermissionMs(since);
+		int n = (left + 999) / 1000;
+		char wait[JER_NOTIFY_TEXT_MAX];
+
+		if (n > 0 && (gMpIntermissionShown < 0 || n <= gMpIntermissionShown) &&
+			n != gMpIntermissionShown)
+		{
+			snprintf(wait, sizeof(wait), "Next round in %d", n);
+			if (jer_notify(wait, 3, 2))
+				gMpIntermissionShown = n;
+		}
+	}
+	else
+		gMpIntermissionShown = -1;
 
 	gMpMarkShownSeq = seq;
 	gMpMarkShownPhase = phase;
@@ -1251,6 +1279,31 @@ static void MpSpectateTick(int phase, int myId)
 }
 
 /* Every machine, once a frame in a match. */
+
+/* Cops n Robbers: drive the stock top-right Damage bar (overlay.c:135-139,
+ * xpos gOverlayXOppPos, ypos 24, drawn by DisplayOverlays at overlay.c:852)
+ * with the getaway's bust meter (MpMarkHeat, 0..MP_MARK_CNR_BUST_POINTS).
+ * EnablePercentageBar zeros position, so it is only called when the bar is
+ * first shown or its max changes. */
+static void MpCnrSuspectBarTick(int phase)
+{
+	int on = (MpModeTimerKind(gMp.gamemode) == MP_MODE_TIMER_GETAWAY &&
+		(phase == MP_MARK_PHASE_LIVE || phase == MP_MARK_PHASE_COUNTDOWN ||
+		 phase == MP_MARK_PHASE_ENDED));
+
+	if (!on)
+	{
+		if (DamageBar.active)
+			DamageBar.active = 0;
+		return;
+	}
+
+	if (!DamageBar.active || DamageBar.max != (u_short)MP_MARK_CNR_BUST_POINTS)
+		EnablePercentageBar(&DamageBar, MP_MARK_CNR_BUST_POINTS);
+
+	DamageBar.position = (u_short)MpMarkHeat();
+}
+
 void MpMarkPresentTick(void)
 {
 	MP_PLAYER* me = MpLocalPlayer();
@@ -1408,6 +1461,7 @@ void MpMarkPresentTick(void)
 	}
 
 	MpCnrDamageTick(phase, marked, myId);
+	MpCnrSuspectBarTick(phase);
 	MpSpectateTick(phase, myId);
 	MpFoxHudBuild(phase, marked, myId, since);
 

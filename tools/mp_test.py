@@ -395,6 +395,8 @@ HELLO_VER_MAX = 16                      # mp_proto.h MP_HELLO_VER_MAX (JPID+JPVR
 HELLO_ARENA_TAG = b"JPAR"                # mp_proto.h MP_HELLO_ARENA_TAG (mp 0.25, last)
 HELLO_ARENA_VEGAS23 = 0x01              # MP_HELLO_ARENA_VEGAS23: Vegas MP 2/3 installed
 HELLO_PW_TAG = b"JPPW"                   # mp_proto.h MP_HELLO_PW_TAG (opt-in: only with a password)
+HELLO_ARENA_TAG = b"JPAR"                # mp_proto.h MP_HELLO_ARENA_TAG (last)
+HELLO_ARENA_VEGAS23 = 0x01              # MP_HELLO_ARENA_VEGAS23: Vegas MP 2/3 installed
 PASSWORD_MAX = 15                       # mp_proto.h MP_PASSWORD_MAX
 REJECT_PASSWORD = 6                     # mp_proto.h MP_REJECT_PASSWORD
 

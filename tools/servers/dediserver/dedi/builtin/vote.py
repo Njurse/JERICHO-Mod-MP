@@ -1,10 +1,9 @@
 """Vote for a map, the time of day or the weather.
 
-  !vote city <city>      the city's full single-player city map
-  !vote city <city> mp   the city's multiplayer map, keeping the current arena
-  !vote city <city> mp 0|1
-                         explicitly select multiplayer arena 0 or 1
-  !vote mp [0|1]         vote for a multiplayer map in the current city
+  !vote <city>           the city's full single-player city map
+  !vote <city> mp        the city's multiplayer map, keeping the current arena
+  !vote <city> mp 0-3    explicitly select a multiplayer arena (2/3: Vegas only)
+  !vote mp [0-3]         vote for a multiplayer map in the current city
   !vote time dawn|day|dusk|night
                          vote for the time of day
   !vote weather clear|rain|wet
@@ -12,7 +11,7 @@
   !vote                  show the vote in progress
   !vote cancel           admins: stop the vote
 
-The legacy `!vote <city>` form still selects the full city map. On passage, the
+`!vote city <city> ...` is still accepted (the `city` word is optional). On passage, the
 map mode, city and arena (or the time of day / weather) are saved and advertised;
 connected players reconnect because the game cannot change levels -- or the
 level's time and weather -- under a live session.
@@ -22,13 +21,14 @@ overlap, so a passed vote never throws away a second one mid-tally.
 """
 import time
 
-DESCRIPTION = ("!vote city <city> [mp [0|1]] | !vote time <t> | !vote weather <w> - "
+DESCRIPTION = ("!vote <city> [mp [0-3]] | !vote time <t> | !vote weather <w> - "
                "vote for the map, time of day or weather")
 COLOR = "#FFD24A"
 CITIES = ("chicago", "havana", "vegas", "rio")
+from dedi.mapnames import where as map_where
 ALIASES = {"las vegas": 2, "lasvegas": 2, "las_vegas": 2}
-USAGE = "!vote city <city> [mp [0-3]]"
-START_HINT = USAGE + " (or !vote mp [0|1], !vote time <t>, !vote weather <w>) starts one"
+USAGE = "!vote <city> [mp [0-3]]"
+START_HINT = USAGE + " (or !vote mp [0-3], !vote time <t>, !vote weather <w>) starts one"
 # engine order, as dedi/core.py TIMES_OF_DAY / WEATHERS (the names set_session takes)
 TIMES = ("dawn", "day", "dusk", "night")
 WEATHERS = ("clear", "rain", "wet")
@@ -50,8 +50,8 @@ def on_load(server):
     _cooldown_until = 0.0
     server.register_command(
         "vote", cmd_vote, console=True,
-        help="!vote city <city> [mp [0|1]]: city = single-player map, mp = multiplayer; "
-             "!vote mp [0|1] changes the current city's multiplayer map; "
+        help="!vote <city> [mp [0-3]]: a city name is the single-player map, mp = multiplayer; "
+             "!vote mp [0-3] changes the current city's multiplayer map; "
              "!vote time dawn|day|dusk|night; !vote weather clear|rain|wet; admins: !vote cancel")
     server.register_command(
         "endvote", cmd_endvote, admin=True, console=True,
@@ -84,7 +84,7 @@ def _cfg_float(key, default):
 def _where(city, mode, arena):
     if mode == "city":
         return "%s city (single-player)" % CITIES[city].upper()
-    return "%s mp %d" % (CITIES[city].upper(), arena)
+    return map_where(city, "mp", arena)
 
 
 def _mp_value(words):
@@ -100,8 +100,9 @@ def _mp_value(words):
 def parse_target(text):
     """Return (city, mode, arena); None means keep the current value.
 
-    `city <city>` targets the full city; appending `mp` targets multiplayer.
-    `mp [0|1]` targets multiplayer in the current city.
+    `<city>` targets the full city; appending `mp` targets multiplayer.
+    `mp [0-3]` targets multiplayer in the current city.
+    The optional `city` keyword (`!vote city <city>`) is still accepted.
     """
     words = str(text).strip().lower().split()
     if not words:
@@ -112,10 +113,10 @@ def parse_target(text):
 
     if words[0] == "city":
         if len(words) < 2:
-            raise ValueError("usage: !vote city <city> [mp [0-3]]")
+            raise ValueError("usage: !vote <city> [mp [0-3]]")
         name, rest = words[1], words[2:]
     else:
-        name, rest = words[0], words[1:]  # legacy !vote <city>
+        name, rest = words[0], words[1:]  # !vote <city> [mp ...]
 
     city = city_index(name)
     if city < 0:
@@ -181,8 +182,8 @@ def _agree(target):
         return "!vote weather %s" % WEATHERS[target[1]]
     _, city, mode, arena = target
     if mode == "city":
-        return "!vote city %s" % CITIES[city]
-    return "!vote city %s mp %d" % (CITIES[city], arena)
+        return "!vote %s" % CITIES[city]
+    return "!vote %s mp %d" % (CITIES[city], arena)
 
 
 def cmd_vote(caller, args):
