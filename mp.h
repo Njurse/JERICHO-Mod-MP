@@ -86,6 +86,9 @@ typedef struct MP_CONFIG
 	int  respawnPreset[MP_GAMEMODE_COUNT];	/* [mp] respawn_preset_<mode>: free | round | delay |
 					 * between ("" = the mode's own), mp_mode.h */
 	int  swapPreset[MP_GAMEMODE_COUNT];	/* [mp] car_swap_preset_<mode>: round | free | locked */
+	int  allowExit[MP_GAMEMODE_COUNT];	/* [mp] allow_exit_car_<mode>: may players get out of their
+					 * car. 0 = the mode's own (MpModeAllowsExit), 1 = yes, 2 = no.
+					 * Same names as the dedi's "allow_exit_car" (null/true/false) */
 	int  intermissionSec;		/* [mp] intermission_seconds: ENDED -> next round, 3..30 (default 8) */
 	int  palette;			/* palette: our car's colour variant 0..5 (defaultPlayerPalette) */
 	int  chatHoldSec;		/* chat_hold_seconds: full-brightness time of a chat line */

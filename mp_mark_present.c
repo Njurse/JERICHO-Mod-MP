@@ -259,7 +259,13 @@ void MpHostMarkBegin(void)
 	MpMarkSetIntermissionMs(gMp.config.intermissionSec * 1000);	/* the host's lobby setting */
 	MpMarkResetSeconds(gMp.gamemode, MpSessionModeSeconds());
 	if (gMp.gamemode >= 0 && gMp.gamemode < MP_GAMEMODE_COUNT)
+	{
 		MpMarkSetRulePresets(gMp.config.respawnPreset[gMp.gamemode], gMp.config.swapPreset[gMp.gamemode]);
+
+		/* the host's Leave car row: 0 keeps the mode's own default MpMarkResetSeconds set */
+		if (gMp.config.allowExit[gMp.gamemode] != 0)
+			MpMarkSetExitAllowed(gMp.config.allowExit[gMp.gamemode] == 1);
+	}
 	MpRoundHostSync();
 	MpMarkHostSync();
 

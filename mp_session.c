@@ -425,6 +425,16 @@ void MpLaunchLocal(void)
 			gMpCtx->jer_log(gMpCtx, "[mp] using the car-select pick: model %d (city %d)\n",
 				wantedCar[0], GameLevel);
 	}
+	else if (gMp.config.car >= 0 && !gMp.config.carIsSlot && gMp.config.carCity >= 0 &&
+		 gMp.config.carCity != GameLevel)
+	{
+		/* The saved car is a model number from ANOTHER city: in this city's pool the
+		 * same number is a different vehicle, so do not hand it to the launch. The
+		 * car memory restores the real one (city-aware) once the level is up. */
+		if (gMpCtx != NULL)
+			gMpCtx->jer_log(gMpCtx, "[mp] saved car is from city %d, session city is %d - restored after the load\n",
+				gMp.config.carCity, GameLevel);
+	}
 	else if (gMp.config.car >= 0)
 	{
 		int car = gMp.config.car;

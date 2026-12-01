@@ -318,6 +318,77 @@ static int AdjCopDiff(void* ud, int dir)
 	return 1;
 }
 
+/* ROUND RULES (Host Game > Round Settings, mp 0.25): respawn, car swap and leaving the car,
+ * each saved per mode ([mp] respawn_preset_<mode>, car_swap_preset_<mode>,
+ * allow_exit_car_<mode>) with "Mode default" = the mode's own rules, exactly as the
+ * dedicated server's respawn_preset / car_swap_preset / allow_exit_car (null) do. They ride
+ * the JPMK that only the round modes send, which is why they sit on Round Settings. */
+static const char* const kRespawnLabels[MP_MODE_RESPAWN_P_COUNT] =
+	{ "Mode default", "Instant", "Next round", "Delay (5s)", "Out until next round" };
+static const char* const kSwapLabels[MP_MODE_SWAP_P_COUNT] =
+	{ "Mode default", "Next respawn", "Anytime", "Locked in rounds" };
+static const char* const kExitLabels[3] = { "Mode default", "Allowed", "Not allowed" };
+
+static void LblRespawnRule(void* ud, char* o, int n)
+{
+	int p = gMp.config.respawnPreset[CheatsModeIdx()];
+
+	(void)ud;
+	snprintf(o, n, "Respawn: < %s >", kRespawnLabels[(p > 0 && p < MP_MODE_RESPAWN_P_COUNT) ? p : 0]);
+}
+
+static void LblSwapRule(void* ud, char* o, int n)
+{
+	int p = gMp.config.swapPreset[CheatsModeIdx()];
+
+	(void)ud;
+	snprintf(o, n, "Car swap: < %s >", kSwapLabels[(p > 0 && p < MP_MODE_SWAP_P_COUNT) ? p : 0]);
+}
+
+static void LblExitRule(void* ud, char* o, int n)
+{
+	int p = gMp.config.allowExit[CheatsModeIdx()];
+
+	(void)ud;
+	snprintf(o, n, "Leave car: < %s >", kExitLabels[(p > 0 && p < 3) ? p : 0]);
+}
+
+static int AdjRespawnRule(void* ud, int dir)
+{
+	int* v = &gMp.config.respawnPreset[CheatsModeIdx()];
+
+	(void)ud;
+	if (dir == 0)
+		return 1;
+	*v = (*v + dir + MP_MODE_RESPAWN_P_COUNT) % MP_MODE_RESPAWN_P_COUNT;
+	MpConfigSave();
+	return 1;
+}
+
+static int AdjSwapRule(void* ud, int dir)
+{
+	int* v = &gMp.config.swapPreset[CheatsModeIdx()];
+
+	(void)ud;
+	if (dir == 0)
+		return 1;
+	*v = (*v + dir + MP_MODE_SWAP_P_COUNT) % MP_MODE_SWAP_P_COUNT;
+	MpConfigSave();
+	return 1;
+}
+
+static int AdjExitRule(void* ud, int dir)
+{
+	int* v = &gMp.config.allowExit[CheatsModeIdx()];
+
+	(void)ud;
+	if (dir == 0)
+		return 1;
+	*v = (*v + dir + 3) % 3;
+	MpConfigSave();
+	return 1;
+}
+
 /* ------------------------------------------------------------------ */
 /* Actions                                                             */
 /* ------------------------------------------------------------------ */
@@ -1033,9 +1104,10 @@ static void HostOnEnter(void* ud)
 	gHostMenu.item_count = k;
 }
 
-/* Round Settings: the clock (a timer mode only) and the intermission. */
+/* Round Settings: the clock (a timer mode only), the intermission, and the round rules
+ * (respawn, car swap, leave car). */
 static const JER_FE_ITEM kHostTimeItem = { NULL, LblModeTime, NULL, NULL, AdjModeTime, -1, 0 };
-static JER_FE_ITEM gHostRoundItems[3];
+static JER_FE_ITEM gHostRoundItems[8];
 static JER_FE_MENU gHostRoundMenu = { "mp.host.rounds", gHostRoundItems, 0, NULL, NULL, "ROUND SETTINGS" };
 
 static void HostRoundsOnEnter(void* ud)
@@ -1052,6 +1124,25 @@ static void HostRoundsOnEnter(void* ud)
 	gHostRoundItems[k].on_adjust = AdjIntermission;
 	gHostRoundItems[k].submenu = -1;
 	k++;
+
+	{
+		static const struct { void (*lbl)(void*, char*, int); int (*adj)(void*, int); } rules[3] =
+		{
+			{ LblRespawnRule, AdjRespawnRule },
+			{ LblSwapRule,    AdjSwapRule },
+			{ LblExitRule,    AdjExitRule }
+		};
+		int r;
+
+		for (r = 0; r < 3; r++)
+		{
+			memset(&gHostRoundItems[k], 0, sizeof(gHostRoundItems[k]));
+			gHostRoundItems[k].get_label = rules[r].lbl;
+			gHostRoundItems[k].on_adjust = rules[r].adj;
+			gHostRoundItems[k].submenu = -1;
+			k++;
+		}
+	}
 
 	memset(&gHostRoundItems[k], 0, sizeof(gHostRoundItems[k]));
 	gHostRoundItems[k].label = "Back";

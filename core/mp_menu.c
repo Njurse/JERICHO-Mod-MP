@@ -1246,7 +1246,7 @@ static const JER_PAUSE_MENU_ITEM mpPauseItems[] =
 	{ "Vehicle Options", NULL, NULL, NULL, &mpChangeCarMenu, 0 },
 	{ NULL, MpLabelRespawn, MpRespawn, NULL, NULL, 0 },
 	{ "Player Options", NULL, NULL, NULL, &mpPlayerMenu, 0 },
-	{ "Warp To Player", NULL, NULL, NULL, &mpWarpMenu, 0 },
+	{ "Warp to Player", NULL, NULL, NULL, &mpWarpMenu, 0 },
 	{ "Cheats", NULL, NULL, NULL, &mpCheatMenu, 0 },
 	{ "Settings", NULL, NULL, NULL, &mpSettingMenu, 0 },
 	{ NULL, MpLabelAdmin, NULL, NULL, &mpAdminMenu, 0 },

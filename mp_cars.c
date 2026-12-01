@@ -182,6 +182,15 @@ static void MpCarMemoryNote(int city, int model, int palette)
 	sMpMemPalette = palette;
 	sMpMemApplied = 1;	/* it is the car being driven (or saved) right now */
 
+	/* The engine keeps the frontend car-select pick in wantedCar[0] until the next
+	 * trip through the frontend, and the next launch lets it win over the saved car
+	 * (mp_session.c). After a mid-game swap that is a STALE pick, so a level change
+	 * started the old car. Keep it in step with the swap; a car from another city
+	 * has no number in the session's city, so drop the pick and let the saved car
+	 * (config.car) decide. */
+	if (wantedCar[0] >= 0)
+		wantedCar[0] = (city < 0 || city == gMp.city) ? model : -1;
+
 	if (gMp.config.car != model || gMp.config.carCity != (city < 0 ? -1 : city) || gMp.config.carIsSlot)
 	{
 		gMp.config.car = model;

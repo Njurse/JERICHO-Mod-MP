@@ -25,6 +25,7 @@ Do not hand-roll respawn or car-swap rules in a new mode. Pick a preset in the m
 **Enforcement.** Nothing mode-specific is needed in the session. `MpModeRespawnPolicy`, `MpModeRespawnDelayFrames`, `MpModeRespawnHeld` and `MpModeCarSwapPolicy` answer from the preset, and `mp_spawn.c` (death, hold, pause-menu Respawn) and `mp_cars.c` (`MpChangeCar`, `MpCarSwapNowOk`) already ask them. The `MP_TEST_RESPAWN_POLICY` test lever still wins over everything.
 
 **Host and server config.** A host or dedicated server can force a preset for a whole match, replacing the mode's own (overrides included). It rides the `JPMK` flags (`MP_MARK_F_RESP_*` / `MP_MARK_F_SWAP_*`, bits 3 to 7), so older hosts simply send nothing.
+- In-game host menu: Host Game > Round Settings has **Respawn**, **Car swap** and **Leave car** rows ("Mode default" = the mode's own). They save to the `mp.ini` keys below; `allow_exit_car_<mode>` = `true|false` (empty = the mode's own) is the in-game twin of the dedicated server's `allow_exit_car`.
 - In-game host, `mp.ini`: `respawn_preset_<mode>` = `free|round|delay|between`, `car_swap_preset_<mode>` = `round|free|locked` (`<mode>` = `foxhounds`, `bombtag`, `copsrobbers`; empty = the mode's own).
 - Dedicated server JSON: `"respawn_preset"` and `"car_swap_preset"` with the same names (`null` = the mode's own).
 - Only timer modes send `JPMK`, so a forced preset applies to those; Take a Ride is unchanged.

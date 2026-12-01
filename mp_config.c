@@ -486,6 +486,21 @@ void MpConfigLoad(void)
 			gMp.config.swapPreset[gm] = MpModeSwapPresetByName(v);
 		}
 	}
+	/* allow_exit_car_<mode>: "" = the mode's own, true / false force it (as the dedi's allow_exit_car) */
+	{
+		int gm;
+
+		for (gm = 0; gm < MP_GAMEMODE_COUNT; gm++)
+		{
+			char key[56];
+			const char* v;
+
+			snprintf(key, sizeof(key), "allow_exit_car_%s", MpConfigModeKey(gm));
+			v = jer_config_get_str("mp", key, "");
+			gMp.config.allowExit[gm] = (v[0] == 't' || v[0] == 'T' || v[0] == '1' || v[0] == 'y' || v[0] == 'Y') ? 1 :
+				(v[0] == 'f' || v[0] == 'F' || v[0] == '0' || v[0] == 'n' || v[0] == 'N') ? 2 : 0;
+		}
+	}
 	gMp.config.intermissionSec = jer_config_get_int("mp", "intermission_seconds", MP_MARK_INTERMISSION_MS / 1000);
 	if (gMp.config.intermissionSec < MP_MARK_INTERMISSION_S_MIN || gMp.config.intermissionSec > MP_MARK_INTERMISSION_S_MAX)
 		gMp.config.intermissionSec = MP_MARK_INTERMISSION_MS / 1000;
@@ -623,6 +638,18 @@ void MpConfigSave(void)
 			jer_config_set_str("mp", key, MpModeRespawnPresetName(gMp.config.respawnPreset[gm]));
 			snprintf(key, sizeof(key), "car_swap_preset_%s", MpConfigModeKey(gm));
 			jer_config_set_str("mp", key, MpModeSwapPresetName(gMp.config.swapPreset[gm]));
+		}
+	}
+	{
+		int gm;
+
+		for (gm = 1; gm < MP_GAMEMODE_COUNT; gm++)
+		{
+			char key[56];
+
+			snprintf(key, sizeof(key), "allow_exit_car_%s", MpConfigModeKey(gm));
+			jer_config_set_str("mp", key, gMp.config.allowExit[gm] == 1 ? "true" :
+				gMp.config.allowExit[gm] == 2 ? "false" : "");
 		}
 	}
 	jer_config_set_int("mp", "intermission_seconds", gMp.config.intermissionSec);
