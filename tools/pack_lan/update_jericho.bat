@@ -320,11 +320,14 @@ if /i "%DIGEST%"=="%HAVE_SHA%" (
 )
 
 rem sha256 differs: same-tag re-cut, a newer tag, or no local tag to compare.
-set "LT=%LATEST_TAG%"
-set "HT=%HAVE_TAG%"
-if defined LT if /i "%LT:~0,1%"=="v" set "LT=%LT:~1%"
-if defined HT if /i "%HT:~0,1%"=="v" set "HT=%HT:~1%"
-if defined LT if defined HT if /i "%LT%"=="%HT%" (
+rem Prefix both with _ so they are always defined: a substring expansion of an
+rem undefined variable (installed.json with an empty "tag") is a cmd syntax error
+rem that ends the whole batch, and SETUP_JERICHO with it.
+set "LT=_%LATEST_TAG%"
+set "HT=_%HAVE_TAG%"
+if /i "%LT:~1,1%"=="v" set "LT=_%LT:~2%"
+if /i "%HT:~1,1%"=="v" set "HT=_%HT:~2%"
+if defined LATEST_TAG if defined HAVE_TAG if /i "%LT%"=="%HT%" (
 	echo update_jericho: %LATEST_TAG% was re-cut: it has been rebuilt since you installed it
 	echo   latest digest differs from JERICHO\CONFIG\installed.json
 	rmdir /s /q "%CHK%" 2>nul
