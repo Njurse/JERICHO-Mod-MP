@@ -107,7 +107,6 @@ if [ "$is_check" -eq 1 ]; then
 	fi
 	CHK=$(mktemp -d) || exit 3
 	API="https://api.github.com/repos/$REPO/releases/latest"
-	SUMS="https://github.com/$REPO/releases/latest/download/SHA256SUMS"
 	fetch_check() {
 		if command -v curl >/dev/null 2>&1; then
 			curl -fsSL -m 20 --connect-timeout 10 -A "JERICHO-update-check" -o "$2" "$1"
@@ -119,35 +118,110 @@ if [ "$is_check" -eq 1 ]; then
 			exit 3
 		fi
 	}
-	if ! fetch_check "$API" "$CHK/latest.json" || ! fetch_check "$SUMS" "$CHK/SHA256SUMS"; then
+	if ! fetch_check "$API" "$CHK/latest.json"; then
 		echo "update_jericho: could not check for a JERICHO update, continuing."
 		rm -rf "$CHK"
 		exit 3
 	fi
-	LATEST_TAG=$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$CHK/latest.json" | head -n 1)
-	WANT=$(awk -v a="$ASSET" 'BEGIN{IGNORECASE=1} index($0, a){print $1; exit}' "$CHK/SHA256SUMS")
+	# Same signal as the game (jer_update.c UpdEvaluate): the asset "digest"
+	# from the GitHub API versus JERICHO/CONFIG/installed.json sha256.
+	extract_release() {
+		# prints: tag_name\n digest-without-sha256-prefix
+		_py=
+		command -v python3 >/dev/null 2>&1 && _py=python3
+		[ -z "$_py" ] && command -v python >/dev/null 2>&1 && _py=python
+		if [ -n "$_py" ]; then
+			"$_py" -c "import json,sys
+j=json.load(open(sys.argv[1], encoding='utf-8'))
+want=sys.argv[2]
+d=''
+for a in j.get('assets') or []:
+    if a.get('name')==want:
+        d=a.get('digest') or ''
+        if d.startswith('sha256:'):
+            d=d[7:]
+        break
+print(j.get('tag_name') or '')
+print(d)
+" "$CHK/latest.json" "$ASSET"
+			return
+		fi
+		# no Python: best-effort from the compact JSON
+		sed -n "s/.*\"tag_name\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$CHK/latest.json" | head -n 1
+		awk -v a="$ASSET" '
+			BEGIN{ RS="\\{"; FS="," }
+			index($0, "\"name\":\"" a "\"") || index($0, "\"name\": \"" a "\"") {
+				if (match($0, /"digest":[[:space:]]*"sha256:([^"]+)"/, m)) { print m[1]; exit }
+			}
+		' "$CHK/latest.json"
+	}
+	_rel=$(extract_release) || _rel=
+	LATEST_TAG=$(printf "%s\n" "$_rel" | sed -n "1p")
+	DIGEST=$(printf "%s\n" "$_rel" | sed -n "2p")
 	HAVE_TAG= HAVE_SHA=
 	if [ -f JERICHO/CONFIG/installed.json ]; then
-		HAVE_TAG=$(sed -n 's/.*"tag":[[:space:]]*"\([^"]*\)".*/\1/p' JERICHO/CONFIG/installed.json | head -n 1)
-		HAVE_SHA=$(sed -n 's/.*"sha256":[[:space:]]*"\([^"]*\)".*/\1/p' JERICHO/CONFIG/installed.json | head -n 1)
+		HAVE_TAG=$(sed -n "s/.*\"tag\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" JERICHO/CONFIG/installed.json | head -n 1)
+		HAVE_SHA=$(sed -n "s/.*\"sha256\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" JERICHO/CONFIG/installed.json | head -n 1)
 	fi
-	if [ -n "$WANT" ] && [ -n "$HAVE_SHA" ] && [ "$(echo "$WANT" | tr A-F a-f)" = "$(echo "$HAVE_SHA" | tr A-F a-f)" ]; then
+	if [ -z "$HAVE_SHA" ]; then
+		echo "update_jericho: no installed.json sha256, continuing without an update prompt."
+		rm -rf "$CHK"
+		exit 0
+	fi
+	if [ -z "$DIGEST" ]; then
+		echo "update_jericho: could not check for a JERICHO update, continuing."
+		rm -rf "$CHK"
+		exit 3
+	fi
+	if [ "$(echo "$DIGEST" | tr A-F a-f)" = "$(echo "$HAVE_SHA" | tr A-F a-f)" ]; then
 		echo "update_jericho: this install is up to date"
 		[ -n "$LATEST_TAG" ] && echo "  release: $LATEST_TAG"
 		rm -rf "$CHK"
 		exit 0
 	fi
-	if [ -z "$HAVE_SHA" ] && [ -z "$HAVE_TAG" ]; then
-		echo "update_jericho: no installed.json version record, continuing without an update prompt."
+	# sha256 differs. Compare vX.Y.Z tags the same way jer_update.c does.
+	ver_parts() {
+		_s=$1
+		[ -z "$_s" ] && return 1
+		case $_s in v*|V*) _s=${_s#?} ;; esac
+		case $_s in
+			*[!0-9.]*) return 1 ;;
+		esac
+		IFS=.
+		set -- $_s
+		unset IFS
+		echo "${1:-0} ${2:-0} ${3:-0}"
+	}
+	KIND=update
+	if _lp=$(ver_parts "$LATEST_TAG") && _hp=$(ver_parts "$HAVE_TAG"); then
+		set -- $_lp
+		_l1=$1 _l2=$2 _l3=$3
+		set -- $_hp
+		_h1=$1 _h2=$2 _h3=$3
+		if [ "$_l1" -gt "$_h1" ] || { [ "$_l1" -eq "$_h1" ] && [ "$_l2" -gt "$_h2" ]; } || { [ "$_l1" -eq "$_h1" ] && [ "$_l2" -eq "$_h2" ] && [ "$_l3" -gt "$_h3" ]; }; then
+			KIND=newer
+		elif [ "$_l1" -eq "$_h1" ] && [ "$_l2" -eq "$_h2" ] && [ "$_l3" -eq "$_h3" ]; then
+			KIND=recut
+		else
+			KIND=older
+		fi
+	fi
+	if [ "$KIND" = older ]; then
+		echo "update_jericho: this install is up to date"
+		[ -n "$LATEST_TAG" ] && echo "  release: $LATEST_TAG"
 		rm -rf "$CHK"
 		exit 0
+	fi
+	if [ "$KIND" = recut ]; then
+		echo "update_jericho: $LATEST_TAG was re-cut: it has been rebuilt since you installed it"
+		echo "  latest digest differs from JERICHO/CONFIG/installed.json"
+		rm -rf "$CHK"
+		exit 2
 	fi
 	echo "update_jericho: a newer JERICHO is available"
 	[ -n "$LATEST_TAG" ] && echo "  latest:    $LATEST_TAG"
 	[ -n "$HAVE_TAG" ] && echo "  installed: $HAVE_TAG"
-	if [ -n "$WANT" ] && [ -n "$HAVE_SHA" ]; then
-		echo "  published checksum differs from JERICHO/CONFIG/installed.json"
-	fi
+	echo "  latest digest differs from JERICHO/CONFIG/installed.json"
 	rm -rf "$CHK"
 	exit 2
 fi

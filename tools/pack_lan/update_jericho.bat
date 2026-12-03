@@ -266,11 +266,13 @@ exit /b 0
 
 rem Compare this install with the latest published release. No files are written.
 rem JERICHO_UPDATE_REPO, if set, replaces Njurse/JERICHO (used to test a failed check).
+rem Same signal as the game (jer_update.c UpdEvaluate): the GitHub API's
+rem asset "digest" (sha256:...) versus JERICHO\CONFIG\installed.json sha256.
+rem A same-tag re-cut is an update; no sha256 in installed.json means unknown.
 :checkonly
 set "CHK=%TEMP%\jericho_updcheck_%RANDOM%"
 if defined JERICHO_UPDATE_REPO set "REPO=%JERICHO_UPDATE_REPO%"
 set "API=https://api.github.com/repos/%REPO%/releases/latest"
-set "SUMS=https://github.com/%REPO%/releases/latest/download/SHA256SUMS"
 mkdir "%CHK%" 2>nul
 
 where curl >nul 2>nul
@@ -286,49 +288,54 @@ if errorlevel 1 (
 	rmdir /s /q "%CHK%" 2>nul
 	exit /b 3
 )
-curl -fsSL -m 20 --connect-timeout 10 -A "JERICHO-update-check" -o "%CHK%\SHA256SUMS" "%SUMS%" 2>nul
-if errorlevel 1 (
-	echo update_jericho: could not check for a JERICHO update, continuing.
-	rmdir /s /q "%CHK%" 2>nul
-	exit /b 3
-)
 
-rem Parse JSON with PowerShell, writing ASCII (powershell `>` is UTF-16 and
-rem `for /f` would miss the values). The API body is one long line.
 set "LATEST_TAG="
-set "WANT="
+set "DIGEST="
 set "HAVE_TAG="
 set "HAVE_SHA="
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$j=ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath '%CHK%\latest.json'); [IO.File]::WriteAllText('%CHK%\tag.txt', [string]$j.tag_name)" 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$j=ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath '%CHK%\latest.json'); [IO.File]::WriteAllText('%CHK%\tag.txt', [string]$j.tag_name); $d=''; foreach($a in $j.assets){ if($a.name -eq '%ASSET%'){ $d=[string]$a.digest; break } }; if($d.StartsWith('sha256:')){ $d=$d.Substring(7) }; [IO.File]::WriteAllText('%CHK%\digest.txt', $d)" 2>nul
 for /f "usebackq delims=" %%A in ("%CHK%\tag.txt") do set "LATEST_TAG=%%A"
-findstr /i /c:"%ASSET%" "%CHK%\SHA256SUMS" > "%CHK%\want.txt"
-for /f "usebackq tokens=1" %%A in ("%CHK%\want.txt") do set "WANT=%%A"
+for /f "usebackq delims=" %%A in ("%CHK%\digest.txt") do set "DIGEST=%%A"
 if exist "JERICHO\CONFIG\installed.json" (
 	powershell -NoProfile -ExecutionPolicy Bypass -Command "$j=ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath 'JERICHO\CONFIG\installed.json'); [IO.File]::WriteAllText('%CHK%\have_tag.txt', [string]$j.tag); [IO.File]::WriteAllText('%CHK%\have_sha.txt', [string]$j.sha256)" 2>nul
 	for /f "usebackq delims=" %%A in ("%CHK%\have_tag.txt") do set "HAVE_TAG=%%A"
 	for /f "usebackq delims=" %%A in ("%CHK%\have_sha.txt") do set "HAVE_SHA=%%A"
 )
 
-if defined WANT if defined HAVE_SHA if /i "%WANT%"=="%HAVE_SHA%" (
+if not defined HAVE_SHA (
+	echo update_jericho: no installed.json sha256, continuing without an update prompt.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 0
+)
+if not defined DIGEST (
+	echo update_jericho: could not check for a JERICHO update, continuing.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 3
+)
+if /i "%DIGEST%"=="%HAVE_SHA%" (
 	echo update_jericho: this install is up to date
 	if defined LATEST_TAG echo   release: %LATEST_TAG%
 	rmdir /s /q "%CHK%" 2>nul
 	exit /b 0
 )
-if not defined HAVE_SHA if not defined HAVE_TAG (
-	echo update_jericho: no installed.json version record, continuing without an update prompt.
+
+rem sha256 differs: same-tag re-cut, a newer tag, or no local tag to compare.
+set "LT=%LATEST_TAG%"
+set "HT=%HAVE_TAG%"
+if defined LT if /i "%LT:~0,1%"=="v" set "LT=%LT:~1%"
+if defined HT if /i "%HT:~0,1%"=="v" set "HT=%HT:~1%"
+if defined LT if defined HT if /i "%LT%"=="%HT%" (
+	echo update_jericho: %LATEST_TAG% was re-cut: it has been rebuilt since you installed it
+	echo   latest digest differs from JERICHO\CONFIG\installed.json
 	rmdir /s /q "%CHK%" 2>nul
-	exit /b 0
+	exit /b 2
 )
 echo update_jericho: a newer JERICHO is available
 if defined LATEST_TAG echo   latest:    %LATEST_TAG%
 if defined HAVE_TAG if not "%HAVE_TAG%"=="" echo   installed: %HAVE_TAG%
-if defined WANT if defined HAVE_SHA (
-	echo   published checksum differs from JERICHO\CONFIG\installed.json
-)
+echo   latest digest differs from JERICHO\CONFIG\installed.json
 rmdir /s /q "%CHK%" 2>nul
 exit /b 2
-
 
 :fail
 echo.
