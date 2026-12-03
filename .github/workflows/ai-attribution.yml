@@ -1,0 +1,38 @@
+name: ai-attribution
+
+# Fails a push or PR that adds a commit crediting an AI coding agent (Claude,
+# Cursor, Copilot, Codex, Gemini, Aider, Devin, ...): author/committer identity,
+# trailers and message lines. Only the commits the push or PR adds are scanned,
+# and commits reachable from .github/ai-attribution/ai_attribution_baseline.txt are exempt.
+# Rules: .github/ai-attribution/ai_attribution.py. Local strip hook: .github/ai-attribution/install_hooks.py.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ai-attribution:
+    name: ai-attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan commit attribution
+        run: python3 .github/ai-attribution/ai_attribution.py
+
+  # The old job name. Kept so a branch-protection rule that requires
+  # "no-cursor-attribution" keeps passing and failing together with the real job.
+  no-cursor-attribution:
+    name: no-cursor-attribution
+    needs: ai-attribution
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Same result as ai-attribution
+        run: test "${{ needs.ai-attribution.result }}" = success
