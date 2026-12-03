@@ -216,6 +216,7 @@ INPUT = struct.Struct("<B3B")            # count, reserved[3] = 4 (the frame byt
 PLAYER_INPUT = struct.Struct("<BHB")     # playerId, pad, spare = 4
 CARSTATE = struct.Struct("<IB3B")        # frame, count, reserved[3] = 8
 CARSTATE_ENTRY = struct.Struct("<BBBBB4h3ii3i3iBBBBHH")  # pid, flags, palette, model, modelCity, orient[4], x,y,z, heading, angVel[3], vel[3], leftModel, leftModelCity, hubcaps, crushScale, totalDamage, maxDamage = 61 (v24 added the two damage u16s; model 0xFF = on foot; modelCity 0xFF = the session city; hubcaps low nibble = lost wheel hubcaps; crushScale = owner's body-crush multiplier in half steps, 2 = 1.0x, 20 = 10.0x)
+CARSTATE_WHEEL_SIZE = 2                  # optional tail: count int16 wheel_angle values after the 61-byte rows (old clients ignore it)
 CARSTATE_LEFT_CAR = 4          # mp_proto.h MP_CARSTATE_LEFT_CAR: the NO_CAR row also names the parked car
 CARSTATE_OUT = 0x10            # mp_proto.h MP_CARSTATE_OUT (v24): the owner is out until the next round
 CARSTATE_BOMB_WRECK = 0x20     # mp_proto.h MP_CARSTATE_BOMB_WRECK (mp 0.25): wrecked holding the bomb
