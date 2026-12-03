@@ -28,6 +28,7 @@
 #include "pad.h"
 #include "players.h"
 #include "cars.h"
+#include "models.h"		/* JerCityDisplayName / JerCarDisplayName: a bank's own menu labels */
 #include "camera.h"
 #include "glaunch.h"
 #include "state.h"
@@ -336,7 +337,9 @@ static void MpCcRebuild(void)
 static void MpCcLabelCity(void* ud, char* out, int max)
 {
 	(void)ud;
-	snprintf(out, max, "City: %s", MpCarCityName(MpCcCity()));
+	const char* label = (MpCcCity() >= 0) ? JerCityDisplayName(MpCcCity()) : NULL;
+
+	snprintf(out, max, "City: %s", label ? label : MpCarCityName(MpCcCity()));
 }
 
 static int MpCcAdjustCity(void* ud, int dir)
@@ -362,9 +365,16 @@ static void MpCcLabelCar(void* ud, char* out, int max)
 		return;
 	}
 
-	snprintf(out, max, "Car: %d/%d  (%s model %d)",
-		mpCcModelIdx + 1, mpCcModelCount,
-		MpCarCityName(MpCcCity()), mpCcModels[mpCcModelIdx]);
+	{
+		const char* label = (MpCcCity() >= 0) ? JerCarDisplayName(MpCcCity(), mpCcModels[mpCcModelIdx]) : NULL;
+
+		if (label)
+			snprintf(out, max, "Car: %d/%d  (%s)", mpCcModelIdx + 1, mpCcModelCount, label);
+		else
+			snprintf(out, max, "Car: %d/%d  (%s model %d)",
+				mpCcModelIdx + 1, mpCcModelCount,
+				MpCarCityName(MpCcCity()), mpCcModels[mpCcModelIdx]);
+	}
 }
 
 static int MpCcAdjustCar(void* ud, int dir)
