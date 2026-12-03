@@ -605,19 +605,19 @@ static void MpCcSnapToOwnCar(void)
 static const JER_PAUSE_MENU_ITEM mpChangeCarItems[] =
 {
 	/* label, get_label, on_activate, userdata, submenu, adjust */
+	/* The in-a-hurry actions first (the cursor opens on the top row): Repair is a car
+	 * action and "Respawn as this car" next to it is the one that also MOVES you;
+	 * clearing the wanted level is the row a player looks for while a cop is on their
+	 * bumper (the pursuit follows the CAR). */
+	{ NULL, MpOptLabelRepair, MpOptRepair, NULL, NULL, 0 },
+	{ NULL, MpCcLabelApply, MpCcApply, NULL, NULL, 0 },
+	{ "Clear felony", NULL, MpOptClearFelony, NULL, NULL, 0 },
+	/* then the car picker, grouped: City / Car / Palette, and the role being picked
+	 * for (Cops n Robbers) or the car saved for later */
 	{ NULL, MpCcLabelCity, MpCcAdjustCity, NULL, NULL, 1 },
 	{ NULL, MpCcLabelCar, MpCcAdjustCar, NULL, NULL, 1 },
 	{ NULL, MpCcLabelPalette, MpCcAdjustPalette, NULL, NULL, 1 },
-	/* the role being picked for (Cops n Robbers), or the car saved for later */
 	{ NULL, MpCcLabelRole, MpCcAdjustRole, NULL, NULL, 1 },
-	{ NULL, MpCcLabelApply, MpCcApply, NULL, NULL, 0 },
-	/* Repair belongs with the car, not under Player options: it is a car action and
-	 * "Respawn as this car" next to it is the one that also MOVES you. */
-	{ NULL, MpOptLabelRepair, MpOptRepair, NULL, NULL, 0 },
-	/* ...and so does clearing the wanted level: the pursuit follows the CAR, and
-	 * this is the row a player looks for while a cop is on their bumper. It used to
-	 * sit on the Multiplayer page, a submenu away from the car it is about. */
-	{ "Clear felony", NULL, MpOptClearFelony, NULL, NULL, 0 },
 };
 
 /* A JER_PAUSE_MENU's item_count, taken FROM the array.
