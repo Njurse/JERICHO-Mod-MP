@@ -27,6 +27,10 @@
 #    ./update_jericho.sh dev      the latest release's Release_dev build, which
 #                                 carries every module and prints more
 #    ./update_jericho.sh release  the plain Release build, whatever is installed
+#    ./update_jericho.sh --check  look up the latest release and compare it with
+#                                JERICHO/CONFIG/installed.json; write nothing.
+#                                Exit 0 if this install is current, 2 if a newer
+#                                or re-cut release is out, 3 if the check failed.
 #
 #  The game's "Update JERICHO (Restart)" button adds (see update_jericho.bat):
 #    --tag vX.Y.Z  that exact release   --wait PID  wait for the game to exit
@@ -40,15 +44,27 @@ set -eu
 # Run from a COPY. The release carries this script too, and sh reads a script as
 # it goes, so the copy step overwriting it mid-run ended the run with a syntax
 # error. The copy is told where the install is (--here) and removes itself.
-if [ "${1:-}" != "--here" ]; then
+# --check only asks GitHub whether a newer release exists; it must not
+# copy itself or write anything in the install.
+is_check=0
+for _arg in "$@"; do
+	[ "$_arg" = "--check" ] && is_check=1
+done
+if [ "$is_check" -eq 1 ] && [ "${1:-}" != "--here" ]; then
+	cd "$(dirname "$0")" || exit 1
+elif [ "${1:-}" != "--here" ]; then
 	cd "$(dirname "$0")" || exit 1
 	self=$(mktemp) || exit 1
 	cp "$0" "$self" || exit 1
 	exec sh "$self" --here "$(pwd)" "$@"
 fi
-SELF=$0
-cd "$2" || exit 1
-shift 2
+if [ "${1:-}" = "--here" ]; then
+	SELF=$0
+	cd "$2" || exit 1
+	shift 2
+else
+	SELF=$0
+fi
 HERE=$(pwd)
 
 REPO=Njurse/JERICHO
@@ -59,6 +75,7 @@ while [ $# -gt 0 ]; do
 		--tag) TAG=${2:-}; shift ;;
 		--wait) WAITPID=${2:-}; shift ;;
 		--relaunch) RELAUNCH=${2:-}; shift ;;
+		--check) is_check=1 ;;
 		*) echo "update_jericho: ignoring unknown argument $1" ;;
 	esac
 	[ $# -gt 0 ] && shift
@@ -81,6 +98,58 @@ BASE="https://github.com/$REPO/releases/latest/download"
 if [ -n "$TAG" ]; then
 	BASE="https://github.com/$REPO/releases/download/$TAG"
 	KIND="$KIND $TAG"
+fi
+
+if [ "$is_check" -eq 1 ]; then
+	# JERICHO_UPDATE_REPO, if set, replaces Njurse/JERICHO (used to test a failed check).
+	if [ -n "${JERICHO_UPDATE_REPO:-}" ]; then
+		REPO=$JERICHO_UPDATE_REPO
+	fi
+	CHK=$(mktemp -d) || exit 3
+	API="https://api.github.com/repos/$REPO/releases/latest"
+	SUMS="https://github.com/$REPO/releases/latest/download/SHA256SUMS"
+	fetch_check() {
+		if command -v curl >/dev/null 2>&1; then
+			curl -fsSL -m 20 --connect-timeout 10 -A "JERICHO-update-check" -o "$2" "$1"
+		elif command -v wget >/dev/null 2>&1; then
+			wget -q -T 20 -U "JERICHO-update-check" -O "$2" "$1"
+		else
+			echo "update_jericho: could not check for a JERICHO update (no curl or wget), continuing."
+			rm -rf "$CHK"
+			exit 3
+		fi
+	}
+	if ! fetch_check "$API" "$CHK/latest.json" || ! fetch_check "$SUMS" "$CHK/SHA256SUMS"; then
+		echo "update_jericho: could not check for a JERICHO update, continuing."
+		rm -rf "$CHK"
+		exit 3
+	fi
+	LATEST_TAG=$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$CHK/latest.json" | head -n 1)
+	WANT=$(awk -v a="$ASSET" 'BEGIN{IGNORECASE=1} index($0, a){print $1; exit}' "$CHK/SHA256SUMS")
+	HAVE_TAG= HAVE_SHA=
+	if [ -f JERICHO/CONFIG/installed.json ]; then
+		HAVE_TAG=$(sed -n 's/.*"tag":[[:space:]]*"\([^"]*\)".*/\1/p' JERICHO/CONFIG/installed.json | head -n 1)
+		HAVE_SHA=$(sed -n 's/.*"sha256":[[:space:]]*"\([^"]*\)".*/\1/p' JERICHO/CONFIG/installed.json | head -n 1)
+	fi
+	if [ -n "$WANT" ] && [ -n "$HAVE_SHA" ] && [ "$(echo "$WANT" | tr A-F a-f)" = "$(echo "$HAVE_SHA" | tr A-F a-f)" ]; then
+		echo "update_jericho: this install is up to date"
+		[ -n "$LATEST_TAG" ] && echo "  release: $LATEST_TAG"
+		rm -rf "$CHK"
+		exit 0
+	fi
+	if [ -z "$HAVE_SHA" ] && [ -z "$HAVE_TAG" ]; then
+		echo "update_jericho: no installed.json version record, continuing without an update prompt."
+		rm -rf "$CHK"
+		exit 0
+	fi
+	echo "update_jericho: a newer JERICHO is available"
+	[ -n "$LATEST_TAG" ] && echo "  latest:    $LATEST_TAG"
+	[ -n "$HAVE_TAG" ] && echo "  installed: $HAVE_TAG"
+	if [ -n "$WANT" ] && [ -n "$HAVE_SHA" ]; then
+		echo "  published checksum differs from JERICHO/CONFIG/installed.json"
+	fi
+	rm -rf "$CHK"
+	exit 2
 fi
 
 # The button starts us while the game is still closing: wait (about a minute at

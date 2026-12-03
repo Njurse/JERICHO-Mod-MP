@@ -28,6 +28,10 @@ rem                                says so, else Release)
 rem    update_jericho.bat dev      the latest release's Release_dev build, which
 rem                                carries every module and prints more
 rem    update_jericho.bat release  the plain Release build, whatever is installed
+rem    update_jericho.bat --check  look up the latest release and compare it with
+rem                                JERICHO\CONFIG\installed.json; write nothing.
+rem                                Exit 0 if this install is current, 2 if a newer
+rem                                or re-cut release is out, 3 if the check failed.
 rem
 rem  The game's "Update JERICHO (Restart)" button runs it with these as well:
 rem    --tag vX.Y.Z      download that release (the one the game showed) instead
@@ -47,9 +51,19 @@ rem Run from a COPY in %TEMP%. The release carries this script too, and cmd read
 rem a batch file as it goes, so robocopy overwriting it mid-run would derail the
 rem rest. The copy is told where the install is (--here). If the copy cannot be
 rem made it simply runs in place, as it always did.
-if /i not "%~dp0"=="%TEMP%\" (
+rem --check only asks GitHub whether a newer release exists; it must not
+rem copy itself to TEMP or write anything in the install. Detected first so a
+rem leftover TEMP copy of an older script cannot take over and pause.
+if /i "%~1"=="--check" (
+	set "JER_CHECK=1"
+	goto :skipcopy
+)
+set "JER_CHECK="
+for %%A in (%*) do if /i "%%~A"=="--check" set "JER_CHECK=1"
+if not defined JER_CHECK if /i not "%~dp0"=="%TEMP%\" (
 	copy /y "%~f0" "%TEMP%\jericho_update_self.bat" >nul 2>nul && "%TEMP%\jericho_update_self.bat" --here "%~dp0." %*
 )
+:skipcopy
 setlocal
 cd /d "%~dp0"
 
@@ -66,6 +80,7 @@ if /i "%~1"=="release" (set "FLAVOUR=release" & shift & goto args)
 if /i "%~1"=="--tag" (set "TAG=%~2" & shift & shift & goto args)
 if /i "%~1"=="--wait" (set "WAITPID=%~2" & shift & shift & goto args)
 if /i "%~1"=="--relaunch" (set "RELAUNCH=%~2" & shift & shift & goto args)
+if /i "%~1"=="--check" (set "JER_CHECK=1" & shift & goto args)
 echo update_jericho: ignoring unknown argument %1
 shift
 goto args
@@ -79,6 +94,7 @@ set "ASSET=JERICHO_Release_win64.zip"
 set "KIND=release"
 if /i "%FLAVOUR%"=="dev" set "ASSET=JERICHO_Release_dev_win64.zip"
 if /i "%FLAVOUR%"=="dev" set "KIND=release dev"
+if defined JER_CHECK goto :checkonly
 
 rem releases/latest/download resolves to the newest NON-prerelease release, so
 rem alpha is excluded without asking the API and without parsing any JSON. With
@@ -245,6 +261,74 @@ if defined RELAUNCH (
 )
 pause
 exit /b 0
+
+
+
+rem Compare this install with the latest published release. No files are written.
+rem JERICHO_UPDATE_REPO, if set, replaces Njurse/JERICHO (used to test a failed check).
+:checkonly
+set "CHK=%TEMP%\jericho_updcheck_%RANDOM%"
+if defined JERICHO_UPDATE_REPO set "REPO=%JERICHO_UPDATE_REPO%"
+set "API=https://api.github.com/repos/%REPO%/releases/latest"
+set "SUMS=https://github.com/%REPO%/releases/latest/download/SHA256SUMS"
+mkdir "%CHK%" 2>nul
+
+where curl >nul 2>nul
+if errorlevel 1 (
+	echo update_jericho: could not check for a JERICHO update (no curl^), continuing.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 3
+)
+
+curl -fsSL -m 20 --connect-timeout 10 -A "JERICHO-update-check" -o "%CHK%\latest.json" "%API%" 2>nul
+if errorlevel 1 (
+	echo update_jericho: could not check for a JERICHO update, continuing.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 3
+)
+curl -fsSL -m 20 --connect-timeout 10 -A "JERICHO-update-check" -o "%CHK%\SHA256SUMS" "%SUMS%" 2>nul
+if errorlevel 1 (
+	echo update_jericho: could not check for a JERICHO update, continuing.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 3
+)
+
+rem Parse JSON with PowerShell, writing ASCII (powershell `>` is UTF-16 and
+rem `for /f` would miss the values). The API body is one long line.
+set "LATEST_TAG="
+set "WANT="
+set "HAVE_TAG="
+set "HAVE_SHA="
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$j=ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath '%CHK%\latest.json'); [IO.File]::WriteAllText('%CHK%\tag.txt', [string]$j.tag_name)" 2>nul
+for /f "usebackq delims=" %%A in ("%CHK%\tag.txt") do set "LATEST_TAG=%%A"
+findstr /i /c:"%ASSET%" "%CHK%\SHA256SUMS" > "%CHK%\want.txt"
+for /f "usebackq tokens=1" %%A in ("%CHK%\want.txt") do set "WANT=%%A"
+if exist "JERICHO\CONFIG\installed.json" (
+	powershell -NoProfile -ExecutionPolicy Bypass -Command "$j=ConvertFrom-Json -InputObject (Get-Content -Raw -LiteralPath 'JERICHO\CONFIG\installed.json'); [IO.File]::WriteAllText('%CHK%\have_tag.txt', [string]$j.tag); [IO.File]::WriteAllText('%CHK%\have_sha.txt', [string]$j.sha256)" 2>nul
+	for /f "usebackq delims=" %%A in ("%CHK%\have_tag.txt") do set "HAVE_TAG=%%A"
+	for /f "usebackq delims=" %%A in ("%CHK%\have_sha.txt") do set "HAVE_SHA=%%A"
+)
+
+if defined WANT if defined HAVE_SHA if /i "%WANT%"=="%HAVE_SHA%" (
+	echo update_jericho: this install is up to date
+	if defined LATEST_TAG echo   release: %LATEST_TAG%
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 0
+)
+if not defined HAVE_SHA if not defined HAVE_TAG (
+	echo update_jericho: no installed.json version record, continuing without an update prompt.
+	rmdir /s /q "%CHK%" 2>nul
+	exit /b 0
+)
+echo update_jericho: a newer JERICHO is available
+if defined LATEST_TAG echo   latest:    %LATEST_TAG%
+if defined HAVE_TAG if not "%HAVE_TAG%"=="" echo   installed: %HAVE_TAG%
+if defined WANT if defined HAVE_SHA (
+	echo   published checksum differs from JERICHO\CONFIG\installed.json
+)
+rmdir /s /q "%CHK%" 2>nul
+exit /b 2
+
 
 :fail
 echo.
