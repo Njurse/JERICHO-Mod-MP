@@ -245,6 +245,7 @@ void MpHostSendRound(int connIndex);
 void MpHostSendStats(void);
 void MpKeepOurCarsFromTrafficAi(void);
 void MpKickPlayer(int playerId);
+void MpKickPlayerReason(int playerId, const char* reason);
 void MpLaunchLocal(void);
 void MpLeaveSession(void);
 void MpListenRotationTick(void);

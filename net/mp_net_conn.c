@@ -313,13 +313,25 @@ void MpDropConn(int idx, const char* why)
 	 * server that was never reached from one that dropped a running match. */
 	if (gMp.role == MP_ROLE_CLIENT && !gMp.leaving)
 	{
-		jer_error("Lost the server %s (%s)",
-			gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost,
-			MpStageName(gConn[idx].hsStage));
+		const char* peer = gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost;
 
-		jer_console_log("lost the server %s (%s)",
-			gConn[idx].peer[0] ? gConn[idx].peer : gConnectingHost,
-			MpStageName(gConn[idx].hsStage));
+		/* A KICK already raised jer_error and set gMp.leaving, so this path
+		 * is only a bare drop. Name the why: "timeout" is the auto-idle /
+		 * silent-peer case; anything else is more useful than the stage
+		 * alone (which cannot say *why* the socket died). */
+		if (why != NULL && strcmp(why, "timeout") == 0)
+			jer_error("Disconnected: timed out");
+		else if (why != NULL && why[0] != '\0')
+			jer_error("Lost the server %s (%s)", peer, why);
+		else
+			jer_error("Lost the server %s (%s)", peer, MpStageName(gConn[idx].hsStage));
+
+		if (why != NULL && strcmp(why, "timeout") == 0)
+			jer_console_log("disconnected: timed out");
+		else if (why != NULL && why[0] != '\0')
+			jer_console_log("lost the server %s (%s)", peer, why);
+		else
+			jer_console_log("lost the server %s (%s)", peer, MpStageName(gConn[idx].hsStage));
 		MpReturnToFrontend();
 	}
 

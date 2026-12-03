@@ -122,11 +122,12 @@ class ServerAPI:
     def broadcast(self, text, color=None):
         self._s.send_server_chat(text, color)
 
-    def kick(self, player, reason=None, by="admin", announce=True, rejoin=False):
-        """Drop a player. With a reason they see "Kicked by <by>: <reason>" (cut to
-        the protocol's 63 bytes) and chat is told; without one, the stock kick.
+    def kick(self, player, reason=None, by="moderator", announce=True, rejoin=False, text=None):
+        """Drop a player. They see "Kicked by <by>" or "Kicked by <by>: <reason>"
+        (cut to the protocol's 63 bytes) and chat is told; text= sets the exact
+        message (e.g. "Kicked for idling"). Old clients read only the 4-byte head.
         rejoin=True tells current clients to reconnect by themselves (a city change)."""
-        return self._s.kick_player(player.id, reason, by=by, announce=announce, rejoin=rejoin)
+        return self._s.kick_player(player.id, reason, by=by, announce=announce, rejoin=rejoin, text=text)
 
     def is_rejoin(self, player, take=False):
         """Was `player` kicked to rejoin (a city change) in the last REJOIN_QUIET_S?

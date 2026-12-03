@@ -145,7 +145,9 @@ void MpHandleLeave(int connIndex, const unsigned char* p, int len)
 
 /* The host removing a player. The only kick path: send the message AND keep
  * the teardown in one place by letting the kicked client drive it. Only the
- * host may kick, and only a non-zero player id (the host is id 0). */
+ * host may kick, and only a non-zero player id (the host is id 0). A reason
+ * is optional: without one the player still sees "You were kicked by the host".
+ * The optional text tail is always sent; old clients read only the 4-byte head. */
 void MpKickPlayerReason(int playerId, const char* reason)
 {
 	struct
@@ -168,13 +170,11 @@ void MpKickPlayerReason(int playerId, const char* reason)
 
 	memset(&pkt, 0, sizeof(pkt));
 	pkt.k.playerId = (uint8_t)playerId;
-	pktLen = (int)sizeof(MP_KICK);
-
 	if (reason != NULL && reason[0] != '\0')
-	{
 		snprintf(pkt.text, sizeof(pkt.text), "%s", reason);
-		pktLen = (int)sizeof(pkt);
-	}
+	else
+		snprintf(pkt.text, sizeof(pkt.text), "You were kicked by the host");
+	pktLen = (int)sizeof(pkt);
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx, "[mp] kicking player %d (conn %d)%s%s\n",

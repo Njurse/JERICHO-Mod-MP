@@ -172,7 +172,7 @@ def cmd_kick(caller, args):
     reason = reason or None
     if target is None:
         return "kick who? (!kick <slot|name> [reason]; !who lists them)"
-    return _server.kick(target, reason, by="admin %s" % caller.name)
+    return _server.kick(target, reason, by="moderator %s" % caller.name)
 
 
 def cmd_cops(caller, args):

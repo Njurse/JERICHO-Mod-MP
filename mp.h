@@ -448,6 +448,7 @@ int  MpBeginHost(void);			/* become host: listen + advertise + self row */
 int  MpBeginJoinAsync(const char* host, int port);	/* the join (non-blocking) */
 void MpLeaveSession(void);		/* tear the session down, keep the module */
 void MpKickPlayer(int playerId);	/* HOST: remove a player (sends MP_TAG_KICK) */
+void MpKickPlayerReason(int playerId, const char* reason);	/* same, with the message the player sees */
 void MpCarChangeWaitForget(void);	/* drop a pending "waiting for a spare slot" change */
 void MpCarChangeWaitTick(void);		/* retry it, once a frame, from the frame hook */
 extern const char* gMpStage;		/* the last stage the frame reached (MP_WATCH) */

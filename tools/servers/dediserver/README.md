@@ -27,10 +27,10 @@ supervisor (or a test) can pipe commands in.
 | `status` | name, session port, city and multiplayer map, gamemode, round, rules (readable), players, uptime, beacon, master |
 | `list` | connected players: id, name, address, how long connected |
 | `say <text>` | one line into every player's console, prefixed `SERVER:` |
-| `kick <id> [reason]` | drop a player — the protocol's own kick message; with a reason they see "Kicked by admin: <reason>" (cut to 63 bytes) and chat is told |
+| `kick <id> [reason]` | drop a player — they always see why: "Kicked by moderator" or "Kicked by moderator: <reason>" (cut to 63 bytes); chat is told |
 | `beacon [on|off]` | the LAN beacon's state, or turn it off (a LAN you do not want to appear on) |
 | `master` | discovery registration: the URL, whether registered, what last happened |
-| `stop` | close the server (unregisters from the master, closes players) |
+| `stop` | close the server (tells players "Server shutting down", unregisters from the master) |
 
 ## Options
 
@@ -177,7 +177,7 @@ the other players; the reply comes back privately. `!help` lists what *you* can 
 | `!whoami` | everyone | your slot, name and **player id** |
 | `!who` | everyone | who is connected (admins also see player ids and addresses) |
 | `!login <password>` / `!logout` | everyone | admin for this session, if `admin_password` is set |
-| `!kick <slot\|name> [reason]` | admin | remove a player; a reason is shown to them ("Kicked by admin <you>: <reason>"), announced in chat and logged |
+| `!kick <slot\|name> [reason]` | admin | remove a player; they see "Kicked by moderator <you>" or "Kicked by moderator <you>: <reason>", announced in chat and logged |
 | `!cops on\|off`, `!difficulty 0-2` | admin | session rules: apply from the next level load; the discovery listing updates at once |
 | `!time dawn\|day\|dusk\|night`, `!weather clear\|rain\|wet` | admin | time of day / weather, from the next level load |
 | `!admin add\|remove <slot\|name\|uuid>`, `!admin list` | admin | manage the admins list; **saved to dediserver.json** |
@@ -435,7 +435,7 @@ the master together (`docker compose up -d --build`), with `--port`, `--name`,
   still legible in the morning; the file is appended, never truncated.
 * **`--idle-drop 0`** if you would rather never drop a quiet client than drop a
   client that is merely paused or loading. The default (30 s) matches the game's
-  own idle timeout.
+  own idle timeout. A dropped player is told "Kicked for idling".
 * **Restart on crash** with whatever your platform offers (a service unit, a
   `while true` loop, Task Scheduler). It is stateless: a restart is just a fresh
   session. If it registered with a master, it re-registers on start.

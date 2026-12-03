@@ -182,9 +182,22 @@ void MpNetPoll(int waitMs)
 		 * the "client was kicked for taking a few seconds to choose a car" fix. */
 		/* idle_drop_ms = 0 turns this off entirely: a stalled/very-busy peer is
 		 * then left connected rather than ejected mid-playtest (see mp.ini). */
-		if (gConn[i].used && gMp.config.idleDropMs > 0 &&
+		if (gConn[i].used && !gConn[i].closing && gMp.config.idleDropMs > 0 &&
 			MpElapsedMs(now, gConn[i].lastRecvMs) > (unsigned long)gMp.config.idleDropMs && !MpBusy() && gMp.running)
+		{
+			/* Host: tell the idle player why, flush the KICK, then half-close
+			 * so the frame is read before the socket dies. A client that
+			 * loses a silent server just drops with "Disconnected: timed out". */
+			if (gConn[i].hostSide && gConn[i].playerId > 0)
+			{
+				MpKickPlayerReason(gConn[i].playerId, "Kicked for idling");
+				MpFlushConn(i);
+				if (gConn[i].used)
+					MpConnShutdownGraceful(i);
+				continue;
+			}
 			MpDropConn(i, "timeout");
+		}
 	}
 
 	/* sample the delivery statistic LAST, so it sees this poll's arrivals */
