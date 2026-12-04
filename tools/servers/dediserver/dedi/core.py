@@ -726,11 +726,7 @@ class Dedicated:
         city, arena = int(city), int(arena)
         if not 0 <= arena < m.arena_count(city):
             return False
-        if arena < 2:
-            return True
-        with self.lock:
-            infos = list(self.clients.values())
-        return all(int(i.get("arenas", 0)) & m.HELLO_ARENA_VEGAS23 for i in infos)
+        return True
 
     def set_arena(self, arena):
         arena = int(arena)
