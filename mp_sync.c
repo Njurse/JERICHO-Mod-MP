@@ -5,6 +5,7 @@
  * Shared session state and helpers are declared in mp_session_int.h.
  */
 #include "mp_session_int.h"
+#include "bcollide.h"	/* DamageCar3D: MpHitRestoreDamage prices a contact the way the engine does */
 
 #define MP_INTERP_RING		32	/* samples kept per remote player (about 1 s) */
 
@@ -52,6 +53,9 @@ typedef struct MP_CAR_PLAY
 #define MP_HIT_RADIUS		900	/* world units; car body scale (the probe FALLBACK only) */
 #define MP_HIT_RX_RADIUS	MP_HIT_RADIUS	/* the same body scale, measured at ARRIVAL */
 #define MP_HIT_SELF_FRAMES	4	/* our own engine reported this contact this recently */
+#define MP_HIT_PUSH_FIRST_FRAMES	8	/* a push this long after our engine's own contact came second: nothing to restore */
+#define MP_HIT_RESTORE_FRAMES	8	/* our engine's contact must follow the push within this, or the push is not its cause */
+#define MP_HIT_STRIKE_MIN	40960	/* DamageCar3D (bcollide.c): below this strikeVel nothing is dented */
 #define MP_HIT_SUMMARY_FRAMES	300
 #define MP_INTERP_DEBUG_FRAMES	60	/* MP_DEBUG state line every 2 s */
 #define MP_INTERP_DELAY		3	/* playout delay, in 30 Hz frames (100 ms) */
@@ -100,6 +104,15 @@ static unsigned long gMpHitArmFrame;
  * the module's push on top of that would land one collision twice. Session state,
  * for the same reason as the arm frame above. */
 static unsigned long gMpSelfContactFrame[MP_MAX_PLAYERS];
+
+/* The last peer push that LANDED on our car, per bumper: the frame it landed and the
+ * velocity it added. A push lands BEFORE our own engine sees the same contact (the
+ * peer reports it in real time; our engine meets a mirror drawn MP_INTERP_DELAY
+ * frames late), and it has already taken the closing speed out of our car by then,
+ * so the engine's damage for that contact is computed from what is left. See
+ * MpHitRestoreDamage. Session state, reset with the others. */
+static unsigned long gMpPushFrame[MP_MAX_PLAYERS];
+static int gMpPushVel[MP_MAX_PLAYERS][3];
 
 /* Hit-path instrumentation, session state like the counters above. These answer
  * "how often does the hand-off fire, and how often does a push arrive when the
@@ -155,6 +168,7 @@ static int MpHitArmed(void);
 static int MpHitPoseTolerance(const CAR_DATA* target, const MP_PLAYER* src);
 static long MpContactNormal(CAR_DATA* mine, CAR_DATA* other, long* px, long* py, long* pz);
 static int MpContactPush(MP_PLAYER* me, MP_PLAYER* pl, int localHalf, const char* why);
+static void MpHitRestoreDamage(MP_PLAYER* me, MP_PLAYER* them, const JER_ARGS_COLLISION* a);
 static void MpCopHoldRelease(void);
 static int MpTrafficMachineCount(void);
 static void MpTrafficBandFor(int rank, int nMachines, int* first, int* last);
@@ -192,6 +206,8 @@ void MpSyncReset(void)
 	gMpHitSent = gMpHitRx = gMpHitApplied = gMpHitKept = gMpHitSeparated = gMpHitRejected = 0;
 	gMpHitSent = gMpHitRx = gMpHitApplied = gMpHitKept = gMpHitSeparated = gMpHitRejected = 0;
 	memset(gMpSelfContactFrame, 0, sizeof(gMpSelfContactFrame));
+	memset(gMpPushFrame, 0, sizeof(gMpPushFrame));
+	memset(gMpPushVel, 0, sizeof(gMpPushVel));
 	memset(gPaletteLogged, 0, sizeof(gPaletteLogged));
 }
 
@@ -517,6 +533,93 @@ static int MpContactPush(MP_PLAYER* me, MP_PLAYER* pl, int localHalf, const char
 	return 1;
 }
 
+/* Give back the damage a peer's push took out of our car.
+ *
+ * Damage in this engine is not replicated: each machine's own DamageCar3D prices a
+ * car-to-car contact from the closing speed it sees, and a player car's damage is
+ * the one its OWNER's engine computed (DamageCar3D below MP_HIT_STRIKE_MIN dents
+ * nothing at all, bcollide.c). The bumper's machine meets our car in real time, so
+ * its push (MP_HIT) lands on us a few frames before OUR engine meets the bumper's
+ * mirror, which is drawn MP_INTERP_DELAY frames behind. By then the push has taken
+ * up to MP_HIT_PUSH per-cent of the closing speed out of our car, so our engine
+ * prices the contact from what is left -- usually under the dent threshold. The
+ * result is the report in #102: the car that was hit bounces and takes no damage,
+ * while the one that did the hitting is damaged in full. Head-on and from behind
+ * are the closing speeds the push eats most of; a push cannot be dedup'd against
+ * the contact by frame (MpHandleHit compares targetFrame, which is the bumper's
+ * view of us, with our engine's contact frame, and those differ by twice the delay).
+ *
+ * `a` is the contact our engine has just priced. If a push from that player landed
+ * on our car shortly before and the engine's price came out under the dent
+ * threshold, price the contact again from the closing speed it had before the push
+ * (what was taken out is the push, projected on the contact normal) and hand THAT
+ * to DamageCar3D, as the engine would have. One push buys one restoration, and a
+ * contact the engine already priced above the threshold is left alone. */
+static void MpHitRestoreDamage(MP_PLAYER* me, MP_PLAYER* them, const JER_ARGS_COLLISION* a)
+{
+	CAR_DATA* mine = &car_data[me->carId];
+	CAR_DATA* other = &car_data[them->carId];
+	const VECTOR* n = (const VECTOR*)a->normal;
+	const VECTOR* pt = (const VECTOR*)a->point;
+	unsigned long pushed = gMpPushFrame[them->id];
+	long long dot;
+	int missing, trueHard, strike;
+	LONGVECTOR4 lever;
+
+	if (pushed == 0 || n == NULL || pt == NULL)
+		return;
+
+	if (gMp.frame < pushed || gMp.frame - pushed > MP_HIT_RESTORE_FRAMES)
+	{
+		if (gMp.frame >= pushed)
+			gMpPushFrame[them->id] = 0;	/* too old to be this contact's cause */
+
+		return;
+	}
+
+	gMpPushFrame[them->id] = 0;	/* one push, one restoration */
+
+	strike = (int)(((a->howHard >> 1) * 375) >> 8);	/* DamageCar3D's own scaling */
+
+	if (strike >= MP_HIT_STRIKE_MIN)
+		return;	/* the engine already dented this one */
+
+	/* howHard (handling.c) is (velocity difference . normal), both in the 4096
+	 * fix-point, over 8192. The normal is car0 -> car1, so a push that moved the car
+	 * that is car0 away from car1 took  push . normal  out of it, and out of car1
+	 * the other way round. */
+	dot = (long long)gMpPushVel[them->id][0] * n->vx
+		+ (long long)gMpPushVel[them->id][1] * n->vy
+		+ (long long)gMpPushVel[them->id][2] * n->vz;
+
+	if ((const CAR_DATA*)a->car0 == mine)
+		dot = -dot;
+
+	missing = (int)(dot / 8192);
+
+	if (missing <= 0)
+		return;
+
+	trueHard = a->howHard + missing;
+
+	if ((int)(((trueHard >> 1) * 375) >> 8) < MP_HIT_STRIKE_MIN)
+		return;	/* it was a gentle hit before the push, too */
+
+	lever[0] = pt->vx - mine->hd.where.t[0];
+	lever[1] = pt->vy - mine->hd.where.t[1];
+	lever[2] = pt->vz - mine->hd.where.t[2];
+	lever[3] = 0;
+
+	if (DamageCar3D(mine, &lever, trueHard >> 1, other))
+		mine->ap.needsDenting = 1;
+
+	if (gMpCtx != NULL)
+		gMpCtx->jer_log(gMpCtx,
+			"[mp] hit: player %d's push took the damage out of our contact "
+			"(howHard %d -> %d); priced from the closing speed before it\n",
+			them->id, a->howHard, trueHard);
+}
+
 /* JER_EVENT_COLLISION -- the engine has just resolved a car-to-car contact
  * (handling.c fires it for the pair it resolved, BEFORE either car's impulse is
  * applied, so the velocities read here are still the pre-impact ones: the true
@@ -588,6 +691,8 @@ int MpOnCarContact(void* ud, void* args)
 	/* Remember it whether or not we act, so the RECEIVING half knows the engine
 	 * has this contact in hand and does not add the peer's push on top. */
 	gMpSelfContactFrame[them->id] = gMp.frame;
+
+	MpHitRestoreDamage(me, them, a);
 
 	if (!MpHitArmed())
 		return JER_RESULT_CONTINUE;
@@ -882,6 +987,18 @@ void MpHandleHit(int connIndex, const unsigned char* p, int len)
 		}
 
 		gMpHitApplied++;
+
+		/* Remember it for MpHitRestoreDamage -- unless our engine met this car first,
+		 * in which case it priced the contact before the push took anything out. */
+		if (from >= 0 && from < MP_MAX_PLAYERS &&
+		    (gMpSelfContactFrame[from] == 0 ||
+		     gMp.frame - gMpSelfContactFrame[from] > MP_HIT_PUSH_FIRST_FRAMES))
+		{
+			gMpPushFrame[from] = gMp.frame;
+			gMpPushVel[from][0] = h.impulse[0];
+			gMpPushVel[from][1] = h.impulse[1];
+			gMpPushVel[from][2] = h.impulse[2];
+		}
 
 		cp->st.n.linearVelocity[0] += h.impulse[0];
 		cp->st.n.linearVelocity[1] += h.impulse[1];
