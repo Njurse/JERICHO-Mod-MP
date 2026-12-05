@@ -2171,6 +2171,40 @@ void MpRoleCarApply(void)
  * The body is built through the same InitPlayer path as every other remote car,
  * then parked exactly as the owner's own get-out parks it (CIV_AI + STOP/EMPTY +
  * the quiet pad), so TannerCanEnterCar accepts it and the traffic AI ignores it. */
+/* A left car somebody got into, per owner: where it was parked when the claim
+ * moved. Until the owner hears about it (their next rows stop carrying
+ * MP_CARSTATE_LEFT_CAR) they keep naming it, and rebuilding it from those rows is
+ * the duplicate a commandeer used to leave behind (#56). */
+static int sMpLeftTaken[MP_MAX_PLAYERS];
+static int sMpLeftTakenX[MP_MAX_PLAYERS];
+static int sMpLeftTakenZ[MP_MAX_PLAYERS];
+
+void MpNoteLeftCarTaken(int ownerId, int taken, int x, int z)
+{
+	if (ownerId < 0 || ownerId >= MP_MAX_PLAYERS)
+		return;
+
+	sMpLeftTaken[ownerId] = taken;
+	sMpLeftTakenX[ownerId] = x;
+	sMpLeftTakenZ[ownerId] = z;
+}
+
+static int MpLeftCarWasTaken(const MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
+{
+	long long dx, dz;
+
+	if (pl->id < 0 || pl->id >= MP_MAX_PLAYERS || !sMpLeftTaken[pl->id])
+		return 0;
+
+	dx = (long long)sMpLeftTakenX[pl->id] - e->x;
+	dz = (long long)sMpLeftTakenZ[pl->id] - e->z;
+
+	return dx * dx + dz * dz < (long long)MP_ENTER_ADOPT_DIST * MP_ENTER_ADOPT_DIST;
+}
+
+/* Further than this from the owner's parked pose and our copy is re-placed there. */
+#define MP_LEFT_REPIN_DIST	256
+
 void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 {
 	static unsigned long lastLogMs;
@@ -2193,6 +2227,7 @@ void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 		{
 			pl->leftCarSlot1 = 0;
 			pl->leftCarModel = -1;
+			MpNoteLeftCarTaken(pl->id, 1, e->x, e->z);
 			return;
 		}
 
@@ -2203,6 +2238,7 @@ void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 		{
 			pl->leftCarSlot1 = 0;
 			pl->leftCarModel = -1;
+			MpNoteLeftCarTaken(pl->id, 1, e->x, e->z);
 			return;
 		}
 
@@ -2220,6 +2256,30 @@ void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 				dz > -MP_INTERP_SNAP_DIST && dz < MP_INTERP_SNAP_DIST &&
 				dx * dx + dz * dz < (long long)MP_INTERP_SNAP_DIST * MP_INTERP_SNAP_DIST)
 			{
+				/* THE OWNER'S POSE IS THE PARKED CAR'S. Every machine simulates its
+				 * copy of a parked body on its own, so copies drift apart (a car
+				 * released while still rolling, a local bump). Past the enter
+				 * search's radius the copy is no longer found when somebody gets
+				 * in, and the peer builds them a second car instead (#56). */
+				if (dx * dx + dz * dz > (long long)MP_LEFT_REPIN_DIST * MP_LEFT_REPIN_DIST)
+				{
+					LONGVECTOR4 at;
+
+					at[0] = e->x;
+					at[1] = e->y;
+					at[2] = e->z;
+					at[3] = 0;
+					InitCarPhysics(&car_data[have], &at, (int)(e->heading & 0xfff));
+
+					if (gMpCtx != NULL && (MpNowMs() - lastLogMs) > 2000)
+					{
+						lastLogMs = MpNowMs();
+						gMpCtx->jer_log(gMpCtx,
+							"[mp] left car: player %d's parked car (slot %d) was %lld,%lld off the owner's pose - re-placed\n",
+							pl->id, have, dx, dz);
+					}
+				}
+
 				pl->leftCarModel = car_data[have].ap.model;
 				return;
 			}
@@ -2257,6 +2317,10 @@ void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 	}
 
 	if (e->leftModel == MP_CARSTATE_NO_CAR)
+		return;
+
+	/* Somebody already got into it: the owner just has not heard yet. */
+	if (MpLeftCarWasTaken(pl, e))
 		return;
 
 	city = MpCityFromWire(e->leftModelCity);
@@ -2342,6 +2406,7 @@ void MpMaterializeLeftCar(MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 	pl->leftCarModel = car_data[slot].ap.model;
 	pl->carId = -1;
 	pl->onFoot = 1;
+	MpNoteLeftCarTaken(pl->id, 0, 0, 0);
 
 	if (gMpCtx != NULL)
 		gMpCtx->jer_log(gMpCtx,
@@ -2360,7 +2425,12 @@ int MpFindEnteredParkedBody(const MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e)
 	if (resident < 0)
 		return -1;
 
-	for (k = 1; k < MAX_CARS; k++)
+	/* From slot 0: on the machine whose player got out of their level car, the
+	 * parked body IS slot 0 (the engine's player slot). Starting at 1 meant the
+	 * owner never saw anyone take their car -- it stayed parked there, kept being
+	 * advertised as the left car, and every late joiner rebuilt it (#56). A car
+	 * we drive is CONTROL_TYPE_PLAYER and fails the parked test below anyway. */
+	for (k = 0; k < MAX_CARS; k++)
 	{
 		CAR_DATA* cp = &car_data[k];
 		double dx, dz, d2;

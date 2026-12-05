@@ -166,6 +166,7 @@ int MpCrushScaleFromHalf(uint8_t half);
 int MpEnsureJerichoImported(void);
 int MpEnsureJerichoInstalled(void);
 int MpFindEnteredParkedBody(const MP_PLAYER* pl, const MP_CARSTATE_ENTRY* e);
+void MpNoteLeftCarTaken(int ownerId, int taken, int x, int z);
 int MpFindRoadSpotNear(int cx, int cy, int cz, int seed, int* outX, int* outZ, int* outDir, int* outRing);
 int MpFindRoadSpotWide(int carId, int* outX, int* outZ, int* outDir);
 int MpHostCnrTick(int ms);

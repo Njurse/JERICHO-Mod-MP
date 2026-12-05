@@ -2632,6 +2632,7 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 			{
 				pl->leftCarSlot1 = pl->carId + 1;
 				pl->leftCarModel = car_data[pl->carId].ap.model;
+				MpNoteLeftCarTaken(pl->id, 0, 0, 0);
 			}
 
 			/* ...AND mark the PLAYER as on foot.
@@ -2792,10 +2793,13 @@ void MpHandleCarState(int connIndex, const unsigned char* p, int len)
 					{
 						MP_PLAYER* o = &gMp.players[k];
 
-						if (o->active && !o->isLocal && o->leftCarSlot1 == slot + 1)
+						/* OUR claim too: the body may be the car WE got out of. Left
+						 * set, our rows kept naming it as our parked car. */
+						if (o->active && o != pl && o->leftCarSlot1 == slot + 1)
 						{
 							o->leftCarSlot1 = 0;
 							o->leftCarModel = -1;
+							MpNoteLeftCarTaken(o->id, 1, car_data[slot].hd.where.t[0], car_data[slot].hd.where.t[2]);
 						}
 					}
 
