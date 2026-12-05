@@ -80,7 +80,7 @@
 #define MP_RECV_MAX_FRAME	(MP_ENVELOPE_SIZE + 8192)
 #define MP_RECV_BUF		(MP_RECV_MAX_FRAME + 512)	/* room for a second, partial one */
 #define MP_SEND_BUF		2048
-#define MP_SEND_QUEUE	8192	/* frames waiting for a busy socket */
+#define MP_SEND_QUEUE	32768	/* frames waiting for a busy socket; 8 KB overflowed in under a second of stall */
 #define MP_ACCEPT_BACKLOG	8
 #ifdef _WIN32
 #  define MP_SHUT_WR		SD_SEND

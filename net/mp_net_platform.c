@@ -179,16 +179,8 @@ int MpFlushConn(int idx)
  * WELCOME leaves the joining player sitting there until their timeout expires,
  * and a half-written frame desynchronises the stream for good. Bytes the socket
  * will not take yet wait in the queue and go out on the next poll instead. */
-int MpSendRaw(int idx, const void* data, int len)
+static void MpCompactSbuf(MP_CONN* c)
 {
-	MP_CONN* c;
-
-	if (idx < 0 || idx >= MP_MAX_PLAYERS || !gConn[idx].used)
-		return 0;
-
-	c = &gConn[idx];
-
-	/* whatever was already written is finished with: close the gap */
 	if (c->sbufOff > 0)
 	{
 		int left = c->sbufLen - c->sbufOff;
@@ -199,10 +191,61 @@ int MpSendRaw(int idx, const void* data, int len)
 		c->sbufLen = left;
 		c->sbufOff = 0;
 	}
+}
+
+int MpSendRaw(int idx, const void* data, int len)
+{
+	MP_CONN* c;
+	int reliable = 0;
+
+	if (idx < 0 || idx >= MP_MAX_PLAYERS || !gConn[idx].used)
+		return 0;
+
+	c = &gConn[idx];
+
+	/* whatever was already written is finished with: close the gap */
+	MpCompactSbuf(c);
+
+	/* Drain first. The overflow check used to run against a stale
+	 * queue, so a socket that had become writable still tripped
+	 * "peer is not reading" and dropped a live session. */
+	if (!MpFlushConn(idx))
+		return 0;
+
+	MpCompactSbuf(c);
+
+	if (len >= (int)MP_ENVELOPE_SIZE)
+	{
+		MP_ENVELOPE env;
+
+		memcpy(&env, data, MP_ENVELOPE_SIZE);
+		reliable = (env.flags & MP_FLAG_RELIABLE) != 0;
+	}
 
 	if (len > 0 && c->sbufLen + len > (int)sizeof(c->sbuf))
 	{
-		/* a peer that will not read even this much is not coming back */
+		/* Pose, traffic and pings are stale as soon as the next
+		 * frame is ready. Dropping the connection because a couple
+		 * of hundred milliseconds of TCP stall filled 8 KB was how
+		 * 0.14.3 ended a session with queued 8036 and ping 2110 ms
+		 * while the peer was still writing (heard 219 ms ago). */
+		if (!reliable)
+		{
+			static unsigned long lastSkipMs;
+			unsigned long now = MpNowMs();
+
+			if (gMpCtx != NULL && (lastSkipMs == 0 || MpElapsedMs(now, lastSkipMs) > 2000UL))
+			{
+				lastSkipMs = now;
+				gMpCtx->jer_log(gMpCtx,
+					"[mp] send queue full (%d/%d), skipped an unreliable frame conn=%d\n",
+					c->sbufLen - c->sbufOff, (int)sizeof(c->sbuf), idx);
+			}
+
+			return 1;
+		}
+
+		/* a peer that will not read a reliable frame is not coming back */
 		MpDropConn(idx, "peer is not reading");
 		return 0;
 	}
@@ -214,7 +257,5 @@ int MpSendRaw(int idx, const void* data, int len)
 		c->txBytes += (unsigned long)len;
 	}
 
-	MpFlushConn(idx);
-
-	return 1;
+	return MpFlushConn(idx);
 }
